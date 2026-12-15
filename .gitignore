@@ -1,0 +1,26 @@
+# Keil / ARM build outputs
+OBJ/
+Listings/
+build/
+*.o
+*.d
+*.axf
+*.elf
+*.map
+*.lst
+*.crf
+*.dep
+*.hex
+*.bin
+*.uvguix.*
+*.uvoptx
+JLinkSettings.ini
+
+# PlatformIO / ESP32
+esp32/.pio/
+esp32/.vscode/
+esp32/include/secrets.h
+
+# Python
+__pycache__/
+*.pyc

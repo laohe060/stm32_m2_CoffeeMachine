@@ -1,0 +1,607 @@
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <ArduinoOTA.h>
+#include <ElegantOTA.h>
+#include <HTTPClient.h>
+#include <HTTPUpdate.h>
+#include <LittleFS.h>
+#include <Preferences.h>
+#include <WebServer.h>
+#include <WebSocketsServer.h>
+#include <WiFi.h>
+#include <esp_ota_ops.h>
+
+#include "config.h"
+#include "stm32_isp.h"
+#include "web_ui.h"
+
+namespace {
+
+Preferences prefs;
+WebServer server(80);
+WebSocketsServer wsServer(81);
+
+String cfgSsid;
+String cfgPass;
+String cfgNasUp;
+String cfgNasVer;
+
+TelemetryFrame g_tf;
+bool g_simEnabled = false;
+bool g_uartPaused = false;
+bool g_apActive = false;
+bool g_otaRollbackConfirmed = false;
+uint32_t g_wifiConnectedAtMs = 0;
+
+// Simulator state
+uint32_t g_lastSimMs = 0;
+uint32_t g_simStartMs = 0;
+
+// UART1 line buffer
+String g_uart1Line;
+
+// USB-CDC CLI line buffer
+String g_cliLine;
+
+// Shot recording state
+int g_prevBrewing = 0;
+File g_shotFile;
+bool g_shotRecording = false;
+uint32_t g_lastRetryUploadMs = 0;
+uint32_t g_lastNasOtaCheckMs = 0;
+
+void broadcastInfo(const String& msg) {
+    JsonDocument doc;
+    doc["type"] = "info";
+    doc["msg"] = msg;
+    String out;
+    serializeJson(doc, out);
+    wsServer.broadcastTXT(out);
+}
+
+void broadcastTelemetry(const TelemetryFrame& tf) {
+    JsonDocument doc;
+    doc["t"]    = tf.brewMs;
+    doc["p"]    = serialized(String(tf.press, 2));
+    doc["f"]    = serialized(String(tf.targetFlow, 2));
+    doc["rpm"]  = serialized(String(tf.rpm, 0));
+    doc["trpm"] = serialized(String(tf.targetRpm, 0));
+    doc["v"]    = serialized(String(tf.volt, 2));
+    doc["b"]    = tf.isBrewing;
+    doc["s"]    = tf.step;
+    doc["e"]    = tf.trip;
+    doc["sim"]  = g_simEnabled ? 1 : 0;
+
+    String out;
+    serializeJson(doc, out);
+    wsServer.broadcastTXT(out);
+}
+
+bool uploadShotFile(const String& path) {
+    if (WiFi.status() != WL_CONNECTED || cfgNasUp.length() == 0) {
+        return false;
+    }
+    File f = LittleFS.open(path, FILE_READ);
+    if (!f) return false;
+    String payload = f.readString();
+    f.close();
+
+    HTTPClient http;
+    http.setTimeout(8000);
+    if (!http.begin(cfgNasUp)) return false;
+    http.addHeader("Content-Type", "text/csv");
+    int code = http.POST(payload);
+    http.end();
+
+    if (code >= 200 && code < 300) {
+        LittleFS.remove(path);
+        Serial.printf("[SHOT] Uploaded & removed %s (HTTP %d)\n", path.c_str(), code);
+        return true;
+    }
+    Serial.printf("[SHOT] Upload failed %s (HTTP %d)\n", path.c_str(), code);
+    return false;
+}
+
+void retryPendingShots() {
+    if (WiFi.status() != WL_CONNECTED || cfgNasUp.length() == 0) return;
+    File root = LittleFS.open("/");
+    if (!root || !root.isDirectory()) return;
+
+    File file = root.openNextFile();
+    while (file) {
+        String name = String(file.name());
+        if (!name.startsWith("/")) name = "/" + name;
+        file.close();
+        if (name.startsWith("/shot_") && name.endsWith(".csv")) {
+            uploadShotFile(name);
+            break;  // Upload one per cycle to avoid blocking 20Hz loop
+        }
+        file = root.openNextFile();
+    }
+}
+
+void handleShotRecording(const TelemetryFrame& tf) {
+    if (g_prevBrewing == 0 && tf.isBrewing == 1) {
+        g_shotFile = LittleFS.open("/shot_active.csv", FILE_WRITE);
+        if (g_shotFile) {
+            g_shotFile.println("t,p,f,rpm,trpm,v,b,s,e");
+            g_shotRecording = true;
+            Serial.println("[SHOT] Recording started");
+        }
+    }
+
+    if (g_shotRecording && tf.isBrewing == 1 && g_shotFile) {
+        g_shotFile.printf("%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%d,%d,%d\n",
+                          static_cast<unsigned long>(tf.brewMs),
+                          tf.press, tf.targetFlow, tf.rpm, tf.targetRpm,
+                          tf.volt, tf.isBrewing, tf.step, tf.trip);
+    }
+
+    if (g_prevBrewing == 1 && tf.isBrewing == 0 && g_shotRecording) {
+        if (g_shotFile) g_shotFile.close();
+        g_shotRecording = false;
+        String archived = "/shot_" + String(millis()) + ".csv";
+        LittleFS.rename("/shot_active.csv", archived);
+        Serial.printf("[SHOT] Recording finished: %s\n", archived.c_str());
+        uploadShotFile(archived);
+    }
+
+    g_prevBrewing = tf.isBrewing;
+}
+
+bool parseTelemetryLine(const String& rawLine, TelemetryFrame& out) {
+    if (!rawLine.startsWith("D,")) return false;
+
+    String body = rawLine;
+    int starIdx = rawLine.indexOf('*');
+    if (starIdx > 0 && starIdx + 3 <= static_cast<int>(rawLine.length())) {
+        uint8_t calcXor = 0;
+        for (int i = 0; i < starIdx; ++i) {
+            calcXor ^= static_cast<uint8_t>(rawLine[i]);
+        }
+        uint8_t rxXor = static_cast<uint8_t>(strtoul(rawLine.substring(starIdx + 1, starIdx + 3).c_str(), nullptr, 16));
+        if (calcXor != rxXor) {
+            return false;  // Checksum mismatch
+        }
+        body = rawLine.substring(0, starIdx);
+    }
+
+    // D,<brew_ms>,<press>,<target_flow>,<rpm>,<target_rpm>,<volt>,<is_brewing>,<step>,<trip>
+    int idx[10];
+    int count = 0;
+    int pos = 0;
+    while (count < 10) {
+        int comma = body.indexOf(',', pos);
+        if (comma < 0) {
+            idx[count++] = body.length();
+            break;
+        }
+        idx[count++] = comma;
+        pos = comma + 1;
+    }
+    if (count < 10) return false;
+
+    auto field = [&](int i) -> String {
+        int start = (i == 0) ? 0 : (idx[i - 1] + 1);
+        int end = (i == 9) ? body.length() : idx[i];
+        return body.substring(start, end);
+    };
+
+    out.brewMs     = strtoul(field(1).c_str(), nullptr, 10);
+    out.press      = field(2).toFloat();
+    out.targetFlow = field(3).toFloat();
+    out.rpm        = field(4).toFloat();
+    out.targetRpm  = field(5).toFloat();
+    out.volt       = field(6).toFloat();
+    out.isBrewing  = field(7).toInt();
+    out.step       = field(8).toInt();
+    out.trip       = field(9).toInt();
+    out.lastRxMs   = millis();
+    return true;
+}
+
+void stepSimulator() {
+    uint32_t now = millis();
+    if (now - g_lastSimMs < SIM_INTERVAL_MS) return;
+    g_lastSimMs = now;
+
+    uint32_t elapsed = now - g_simStartMs;
+    // 28s cycle: 0..24s brewing, 24..28s idle
+    uint32_t cycle = elapsed % 28000;
+
+    TelemetryFrame sim;
+    sim.lastRxMs = now;
+    sim.trip = 0;
+
+    if (cycle < 24000) {
+        sim.isBrewing = 1;
+        sim.brewMs = cycle;
+        if (cycle < 4000) {
+            // Pre-infusion
+            sim.step = 1;
+            sim.targetFlow = 3.5f;
+            sim.press = 0.5f + 2.0f * (cycle / 4000.0f);
+            sim.targetRpm = 900.0f;
+            sim.rpm = 880.0f + random(-15, 16);
+        } else if (cycle < 9000) {
+            // Pressure ramp to 8.8 Bar
+            sim.step = 2;
+            sim.targetFlow = 2.5f;
+            float k = (cycle - 4000) / 5000.0f;
+            sim.press = 2.5f + 6.3f * k;
+            sim.targetRpm = 1400.0f + 400.0f * k;
+            sim.rpm = sim.targetRpm + random(-20, 21);
+        } else if (cycle < 18000) {
+            // Flat 8.8 Bar extraction
+            sim.step = 3;
+            sim.targetFlow = 2.0f;
+            sim.press = 8.8f + (random(-10, 11) * 0.01f);
+            sim.targetRpm = 1650.0f;
+            sim.rpm = 1650.0f + random(-15, 16);
+        } else {
+            // Decline
+            sim.step = 4;
+            sim.targetFlow = 1.6f;
+            float k = (cycle - 18000) / 6000.0f;
+            sim.press = 8.8f - 3.0f * k;
+            sim.targetRpm = 1650.0f - 450.0f * k;
+            sim.rpm = sim.targetRpm + random(-15, 16);
+        }
+        sim.volt = 0.55f + (sim.rpm / 2500.0f) * 2.2f;
+    } else {
+        sim.isBrewing = 0;
+        sim.brewMs = 0;
+        sim.step = 0;
+        sim.press = 0.0f;
+        sim.targetFlow = 0.0f;
+        sim.rpm = 0.0f;
+        sim.targetRpm = 0.0f;
+        sim.volt = 0.0f;
+    }
+
+    g_tf = sim;
+    broadcastTelemetry(g_tf);
+    handleShotRecording(g_tf);
+}
+
+void checkNasOta() {
+    if (WiFi.status() != WL_CONNECTED || cfgNasVer.length() == 0) return;
+    if (g_tf.isBrewing != 0) return;
+
+    HTTPClient http;
+    http.setTimeout(5000);
+    if (!http.begin(cfgNasVer)) return;
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) {
+        http.end();
+        return;
+    }
+    String body = http.getString();
+    http.end();
+
+    JsonDocument doc;
+    if (deserializeJson(doc, body) != DeserializationError::Ok) return;
+    String remoteVer = doc["version"] | "";
+    String fwUrl = doc["esp32_url"] | "";
+    if (remoteVer.length() == 0 || fwUrl.length() == 0 || remoteVer == FW_VERSION) return;
+
+    Serial.printf("[OTA] New NAS version %s (current %s), updating from %s\n",
+                  remoteVer.c_str(), FW_VERSION, fwUrl.c_str());
+    broadcastInfo("Starting NAS OTA -> " + remoteVer);
+
+    WiFiClient client;
+    httpUpdate.rebootOnUpdate(true);
+    t_httpUpdate_return ret = httpUpdate.update(client, fwUrl);
+    if (ret == HTTP_UPDATE_FAILED) {
+        Serial.printf("[OTA] Failed (%d): %s\n",
+                      httpUpdate.getLastError(), httpUpdate.getLastErrorString().c_str());
+    }
+}
+
+void setupWiFi() {
+    prefs.begin("espresso", true);
+    cfgSsid   = prefs.getString("ssid", "");
+    cfgPass   = prefs.getString("pass", "");
+    cfgNasUp  = prefs.getString("nas_up", "");
+    cfgNasVer = prefs.getString("nas_ver", "");
+    prefs.end();
+
+    if (cfgSsid.length() > 0) {
+        WiFi.mode(WIFI_STA);
+        WiFi.begin(cfgSsid.c_str(), cfgPass.c_str());
+        WiFi.setTxPower(WIFI_POWER_8_5dBm);
+        Serial.printf("[WIFI] Connecting to %s (8.5 dBm)...\n", cfgSsid.c_str());
+
+        uint32_t start = millis();
+        while (WiFi.status() != WL_CONNECTED && millis() - start < WIFI_CONNECT_TIMEOUT_MS) {
+            delay(200);
+        }
+    }
+
+    if (WiFi.status() == WL_CONNECTED) {
+        g_wifiConnectedAtMs = millis();
+        Serial.printf("[WIFI] Connected! IP: %s\n", WiFi.localIP().toString().c_str());
+    } else {
+        WiFi.mode(WIFI_AP_STA);
+        WiFi.softAP(AP_FALLBACK_SSID, AP_FALLBACK_PASS);
+        WiFi.setTxPower(WIFI_POWER_8_5dBm);
+        g_apActive = true;
+        Serial.printf("[WIFI] Fallback AP started: %s / %s (IP: %s, 8.5 dBm)\n",
+                      AP_FALLBACK_SSID, AP_FALLBACK_PASS, WiFi.softAPIP().toString().c_str());
+    }
+}
+
+void setupWebAndOta() {
+    server.on("/", HTTP_GET, []() {
+        server.send_P(200, "text/html", WEB_UI_HTML);
+    });
+
+    server.on("/api/sim", HTTP_GET, []() {
+        if (server.hasArg("on")) {
+            g_simEnabled = (server.arg("on") == "1");
+            if (g_simEnabled) g_simStartMs = millis();
+        }
+        String msg = String("Simulator ") + (g_simEnabled ? "ON" : "OFF");
+        broadcastInfo(msg);
+        server.send(200, "text/plain", msg);
+    });
+
+    server.on("/api/config", HTTP_POST, []() {
+        prefs.begin("espresso", false);
+        if (server.hasArg("ssid") && server.arg("ssid").length() > 0) {
+            prefs.putString("ssid", server.arg("ssid"));
+            prefs.putString("pass", server.arg("pass"));
+        }
+        if (server.hasArg("nas_up")) prefs.putString("nas_up", server.arg("nas_up"));
+        if (server.hasArg("nas_ver")) prefs.putString("nas_ver", server.arg("nas_ver"));
+        prefs.end();
+        server.send(200, "text/plain", "Saved to NVS. Rebooting...");
+        delay(500);
+        ESP.restart();
+    });
+
+    server.on("/api/shots", HTTP_GET, []() {
+        String list;
+        File root = LittleFS.open("/");
+        File f = root.openNextFile();
+        while (f) {
+            list += String(f.name()) + " (" + String(f.size()) + " B)\n";
+            f.close();
+            f = root.openNextFile();
+        }
+        if (list.length() == 0) list = "(empty)";
+        server.send(200, "text/plain", list);
+    });
+
+    server.on("/api/stm32_flash", HTTP_POST, []() {
+        if (g_tf.isBrewing != 0) {
+            server.send(409, "text/plain", "Rejected: brewing in progress");
+            return;
+        }
+        String url = server.arg("url");
+        if (url.length() == 0) {
+            server.send(400, "text/plain", "Missing url");
+            return;
+        }
+        g_uartPaused = true;
+        broadcastInfo("Flashing STM32 from " + url);
+        IspResult res = stm32IspFlashFromUrl(url, g_tf);
+        g_uartPaused = false;
+        broadcastInfo(res.message);
+        server.send(res.ok ? 200 : 500, "text/plain", res.message);
+    });
+
+    ElegantOTA.begin(&server);
+    ElegantOTA.onStart([]() {
+        if (g_tf.isBrewing != 0) {
+            Serial.println("[OTA] Warning: ElegantOTA started while brewing!");
+        }
+    });
+    server.begin();
+
+    wsServer.begin();
+    wsServer.onEvent([](uint8_t num, WStype_t type, uint8_t* payload, size_t len) {
+        if (type != WStype_TEXT) return;
+        JsonDocument doc;
+        if (deserializeJson(doc, payload, len) != DeserializationError::Ok) return;
+        const char* cmd = doc["cmd"];
+        if (cmd && strcmp(cmd, "S") == 0 && !g_uartPaused) {
+            Serial1.print("S\r\n");
+        }
+    });
+
+    ArduinoOTA.setHostname("espresso-c3");
+    ArduinoOTA.onStart([]() {
+        if (g_tf.isBrewing != 0) {
+            Serial.println("[OTA] Rejected ArduinoOTA during brewing");
+        }
+    });
+    ArduinoOTA.begin();
+}
+
+void printCliHelp() {
+    Serial.println("Commands:");
+    Serial.println("  help              - Show this help");
+    Serial.println("  status            - Show Wi-Fi, OTA, telemetry & simulator status");
+    Serial.println("  pins              - Show hardware pin mapping");
+    Serial.println("  wifi <ssid> <pw>  - Save Wi-Fi credentials to NVS and reboot");
+    Serial.println("  nas <up> [ver]    - Save NAS upload URL and optional version JSON URL");
+    Serial.println("  sim on|off        - Toggle built-in 20 Hz telemetry simulator");
+    Serial.println("  shots             - List LittleFS recorded/pending shot files");
+    Serial.println("  reboot            - Restart ESP32-C3");
+}
+
+void processCliLine(String line) {
+    line.trim();
+    if (line.length() == 0) return;
+
+    if (line == "help") {
+        printCliHelp();
+    } else if (line == "status") {
+        Serial.printf("FW: %s | WiFi: %s | IP: %s | AP: %s | Sim: %s\n",
+                      FW_VERSION,
+                      WiFi.status() == WL_CONNECTED ? "CONNECTED" : "DISCONNECTED",
+                      WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : WiFi.softAPIP().toString().c_str(),
+                      g_apActive ? AP_FALLBACK_SSID : "OFF",
+                      g_simEnabled ? "ON" : "OFF");
+        Serial.printf("Telemetry: t=%lu P=%.2f F=%.2f RPM=%.0f/%.0f V=%.2f B=%d S=%d E=%d\n",
+                      static_cast<unsigned long>(g_tf.brewMs),
+                      g_tf.press, g_tf.targetFlow, g_tf.rpm, g_tf.targetRpm,
+                      g_tf.volt, g_tf.isBrewing, g_tf.step, g_tf.trip);
+        Serial.printf("NAS up: %s | ver: %s\n", cfgNasUp.c_str(), cfgNasVer.c_str());
+    } else if (line == "pins") {
+        Serial.printf("BOOT0=GPIO%d, NRST=GPIO%d (idle INPUT), UART1_TX=GPIO%d, UART1_RX=GPIO%d\n",
+                      PIN_STM32_BOOT0, PIN_STM32_NRST, PIN_UART1_TX, PIN_UART1_RX);
+        Serial.println("Forbidden GPIOs untouched: 0, 1, 2, 8, 9, 20, 21");
+    } else if (line.startsWith("wifi ")) {
+        int sp1 = line.indexOf(' ');
+        int sp2 = line.indexOf(' ', sp1 + 1);
+        if (sp2 < 0) {
+            Serial.println("Usage: wifi <ssid> <pass>");
+            return;
+        }
+        String ssid = line.substring(sp1 + 1, sp2);
+        String pass = line.substring(sp2 + 1);
+        prefs.begin("espresso", false);
+        prefs.putString("ssid", ssid);
+        prefs.putString("pass", pass);
+        prefs.end();
+        Serial.printf("Saved Wi-Fi '%s' to NVS. Rebooting...\n", ssid.c_str());
+        delay(300);
+        ESP.restart();
+    } else if (line.startsWith("nas ")) {
+        String rest = line.substring(4);
+        rest.trim();
+        int sp = rest.indexOf(' ');
+        String up = (sp < 0) ? rest : rest.substring(0, sp);
+        String ver = (sp < 0) ? "" : rest.substring(sp + 1);
+        ver.trim();
+        prefs.begin("espresso", false);
+        prefs.putString("nas_up", up);
+        if (ver.length() > 0) prefs.putString("nas_ver", ver);
+        prefs.end();
+        cfgNasUp = up;
+        if (ver.length() > 0) cfgNasVer = ver;
+        Serial.printf("Saved NAS URLs: up=%s ver=%s\n", cfgNasUp.c_str(), cfgNasVer.c_str());
+    } else if (line == "sim on") {
+        g_simEnabled = true;
+        g_simStartMs = millis();
+        broadcastInfo("Simulator ON (20 Hz)");
+        Serial.println("Simulator ON");
+    } else if (line == "sim off") {
+        g_simEnabled = false;
+        broadcastInfo("Simulator OFF");
+        Serial.println("Simulator OFF");
+    } else if (line == "shots") {
+        File root = LittleFS.open("/");
+        File f = root.openNextFile();
+        int count = 0;
+        while (f) {
+            Serial.printf("  %s (%u bytes)\n", f.name(), static_cast<unsigned>(f.size()));
+            count++;
+            f.close();
+            f = root.openNextFile();
+        }
+        if (count == 0) Serial.println("  (no shot files)");
+    } else if (line == "reboot") {
+        Serial.println("Rebooting...");
+        delay(200);
+        ESP.restart();
+    } else {
+        Serial.println("Unknown command. Type 'help'.");
+    }
+}
+
+}  // namespace
+
+void setup() {
+    // 1. Disable Bluetooth immediately to reduce current spikes & RAM usage
+    btStop();
+
+    // 2. Initialize ONLY the 4 permitted GPIOs; keep NRST high-Z (INPUT)
+    pinMode(PIN_STM32_BOOT0, OUTPUT);
+    digitalWrite(PIN_STM32_BOOT0, LOW);
+    pinMode(PIN_STM32_NRST, INPUT);
+
+    // 3. USB-CDC Serial for CLI & debug (NEVER log to Serial1!)
+    Serial.begin(115200);
+    delay(300);
+    Serial.printf("\n[BOOT] Espresso-C3 v%s starting...\n", FW_VERSION);
+
+    // 4. UART1 to STM32 (115200 8N1)
+    Serial1.begin(115200, SERIAL_8N1, PIN_UART1_RX, PIN_UART1_TX);
+
+    // 5. LittleFS mount
+    if (!LittleFS.begin(true)) {
+        Serial.println("[FS] LittleFS mount failed!");
+    }
+
+    // 6. Wi-Fi (8.5 dBm) or Fallback AP
+    setupWiFi();
+
+    // 7. Web Console + ElegantOTA + WebSocket :81 + ArduinoOTA
+    setupWebAndOta();
+
+    printCliHelp();
+}
+
+void loop() {
+    server.handleClient();
+    ElegantOTA.loop();
+    wsServer.loop();
+    ArduinoOTA.handle();
+
+    // Confirm OTA rollback after 10s of stable Wi-Fi STA connection
+    if (!g_otaRollbackConfirmed && WiFi.status() == WL_CONNECTED && g_wifiConnectedAtMs > 0) {
+        if (millis() - g_wifiConnectedAtMs >= ROLLBACK_CONFIRM_DELAY_MS) {
+            esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+            g_otaRollbackConfirmed = true;
+            Serial.printf("[OTA] Rollback check mark valid: %s\n", esp_err_to_name(err));
+        }
+    }
+
+    // USB-CDC CLI input
+    while (Serial.available()) {
+        char c = static_cast<char>(Serial.read());
+        if (c == '\n' || c == '\r') {
+            if (g_cliLine.length() > 0) {
+                processCliLine(g_cliLine);
+                g_cliLine = "";
+            }
+        } else if (g_cliLine.length() < 256) {
+            g_cliLine += c;
+        }
+    }
+
+    // Telemetry source: 20Hz Simulator or UART1
+    if (g_simEnabled) {
+        stepSimulator();
+    } else if (!g_uartPaused) {
+        while (Serial1.available()) {
+            char c = static_cast<char>(Serial1.read());
+            if (c == '\n') {
+                g_uart1Line.trim();
+                TelemetryFrame parsed;
+                if (parseTelemetryLine(g_uart1Line, parsed)) {
+                    g_tf = parsed;
+                    broadcastTelemetry(g_tf);
+                    handleShotRecording(g_tf);
+                }
+                g_uart1Line = "";
+            } else if (c != '\r' && g_uart1Line.length() < 160) {
+                g_uart1Line += c;
+            }
+        }
+    }
+
+    // Periodic offline shot retry (every 30s) & NAS OTA check (every 10 min)
+    uint32_t now = millis();
+    if (now - g_lastRetryUploadMs > 30000) {
+        g_lastRetryUploadMs = now;
+        retryPendingShots();
+    }
+    if (now - g_lastNasOtaCheckMs > 600000) {
+        g_lastNasOtaCheckMs = now;
+        checkNasOta();
+    }
+}
