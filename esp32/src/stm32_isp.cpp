@@ -204,7 +204,14 @@ bool downloadFirmware(const String& url, size_t& outSize, String& errOut) {
             size_t toRead = avail > sizeof(buf) ? sizeof(buf) : avail;
             int r = stream->readBytes(buf, toRead);
             if (r > 0) {
-                f.write(buf, r);
+                size_t w = f.write(buf, r);
+                if (w != static_cast<size_t>(r)) {
+                    f.close();
+                    http.end();
+                    LittleFS.remove(TMP_FW_PATH);
+                    errOut = "LittleFS write failed (wrote " + String(w) + "/" + String(r) + ")";
+                    return false;
+                }
                 total += r;
                 lastData = millis();
             }
@@ -218,11 +225,14 @@ bool downloadFirmware(const String& url, size_t& outSize, String& errOut) {
             delay(1);
         }
     }
+    f.flush();
+    size_t writtenSize = f.size();
     f.close();
     http.end();
 
-    if (total != static_cast<size_t>(contentLen)) {
-        errOut = "Incomplete download";
+    if (total != static_cast<size_t>(contentLen) || writtenSize != static_cast<size_t>(contentLen)) {
+        LittleFS.remove(TMP_FW_PATH);
+        errOut = "Incomplete download (rx=" + String(total) + ", fs=" + String(writtenSize) + ", exp=" + String(contentLen) + ")";
         return false;
     }
     outSize = total;
@@ -270,8 +280,10 @@ IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf) {
     }
 
     File f = LittleFS.open(TMP_FW_PATH, FILE_READ);
-    if (!f) {
-        res.message = "Cannot reopen downloaded firmware";
+    if (!f || f.size() != fwSize) {
+        size_t actual = f ? f.size() : 0;
+        if (f) f.close();
+        res.message = "LittleFS file size mismatch (" + String(actual) + "/" + String(fwSize) + ")";
         return res;
     }
 
@@ -316,9 +328,10 @@ IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf) {
 
         size_t rd = f.read(writeBuf, chunk);
         if (rd != chunk) {
+            size_t fsz = f.size();
             f.close();
             exitBootloaderToNormal();
-            res.message = "LittleFS read error during flash";
+            res.message = "LittleFS read error at " + String(offset) + " (rd=" + String(rd) + "/" + String(chunk) + ", size=" + String(fsz) + ")";
             return res;
         }
 

@@ -308,9 +308,11 @@ void setupWiFi() {
 
     if (cfgSsid.length() > 0) {
         WiFi.mode(WIFI_STA);
+        WiFi.setSleep(false);
+        WiFi.setAutoReconnect(true);
         WiFi.begin(cfgSsid.c_str(), cfgPass.c_str());
         WiFi.setTxPower(WIFI_POWER_8_5dBm);
-        Serial.printf("[WIFI] Connecting to %s (8.5 dBm)...\n", cfgSsid.c_str());
+        Serial.printf("[WIFI] Connecting to %s (8.5 dBm, sleep=OFF)...\n", cfgSsid.c_str());
 
         uint32_t start = millis();
         while (WiFi.status() != WL_CONNECTED && millis() - start < WIFI_CONNECT_TIMEOUT_MS) {
@@ -323,6 +325,7 @@ void setupWiFi() {
         Serial.printf("[WIFI] Connected! IP: %s\n", WiFi.localIP().toString().c_str());
     } else {
         WiFi.mode(WIFI_AP_STA);
+        WiFi.setSleep(false);
         WiFi.softAP(AP_FALLBACK_SSID, AP_FALLBACK_PASS);
         WiFi.setTxPower(WIFI_POWER_8_5dBm);
         g_apActive = true;
@@ -438,9 +441,10 @@ void processCliLine(String line) {
     if (line == "help") {
         printCliHelp();
     } else if (line == "status") {
-        Serial.printf("FW: %s | WiFi: %s | IP: %s | AP: %s | Sim: %s\n",
+        Serial.printf("FW: %s | WiFi: %s | RSSI: %d dBm | IP: %s | AP: %s | Sim: %s\n",
                       FW_VERSION,
                       WiFi.status() == WL_CONNECTED ? "CONNECTED" : "DISCONNECTED",
+                      WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
                       WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : WiFi.softAPIP().toString().c_str(),
                       g_apActive ? AP_FALLBACK_SSID : "OFF",
                       g_simEnabled ? "ON" : "OFF");
