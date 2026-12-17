@@ -115,8 +115,8 @@ typedef struct { float Pressure; float TargetRPM; } CalibrationPoint_t;
 #define MAX_PROFILES 3
 
 Step_t g_Recipe[5];             
-u8     g_CurrentStep = 0;
-u8     g_TotalSteps = 0;
+volatile u8 g_CurrentStep = 0;
+volatile u8 g_TotalSteps = 0;
 
 Step_t g_RecipeDatabase[MAX_PROFILES][5];
 u8     g_DatabaseTotalSteps[MAX_PROFILES];
@@ -214,7 +214,10 @@ int main(void)
 
     NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
     delay_init();
-    uart_init(115200); 
+    uart_init(115200);
+#if defined(__GNUC__)
+    setvbuf(stdout, NULL, _IONBF, 0);
+#endif
     LCD_Init();
     Hardware_Init(); 
     
@@ -306,12 +309,28 @@ int main(void)
             LCD_Fill(39, 199, 441, 420, WHITE);
         }
 
-        /* 50ms 异步打印 VOFA+ (20Hz) */
+        /* 50ms 异步打印遥测数据帧 (20Hz) */
         if (g_SystemTimeMs - last_csv_time >= 50) {
+            char tx_buf[128];
+            int len;
+            int idx;
+            u8 xor_sum = 0;
+
             last_csv_time = g_SystemTimeMs;
-            printf("%.2f,%.2f,%.0f,%.0f,%.2f\n", 
-                   g_CurrentPress, g_TargetFlow, g_CurrentRPM, 
-                   g_FinalTargetRPM, g_OutputVolt);
+            len = sprintf(tx_buf, "D,%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%d,%d,%d",
+                          (unsigned long)g_TotalBrewTimeMs,
+                          g_CurrentPress,
+                          g_TargetFlow,
+                          g_CurrentRPM,
+                          g_FinalTargetRPM,
+                          g_OutputVolt,
+                          (int)g_IsBrewing,
+                          (int)g_CurrentStep,
+                          (int)g_TripReason);
+            for (idx = 0; idx < len; idx++) {
+                xor_sum ^= (u8)tx_buf[idx];
+            }
+            printf("%s*%02X\n", tx_buf, (unsigned int)xor_sum);
         }
 
         /* 100ms 异步刷新 LCD (10Hz) */
@@ -719,7 +738,7 @@ float Read_Pressure(void) {
 
 void Draw_UI_Static(void) {
     LCD_Clear(WHITE); POINT_COLOR = BLACK;
-    LCD_ShowString(20, 20, 440, 24, 24, "V47_TACH_FAULT_PROT");
+    LCD_ShowString(20, 20, 440, 24, 24, (u8*)"V47_GCC_TACH_PROT");
     LCD_DrawLine(0, 60, 480, 60);       
     LCD_DrawLine(0, 430, 480, 430);     
     LCD_DrawLine(0, 680, 480, 680);     
@@ -858,6 +877,7 @@ void Hardware_Init(void) {
     
     D.DAC_Trigger=DAC_Trigger_None; D.DAC_WaveGeneration=DAC_WaveGeneration_None; D.DAC_OutputBuffer=DAC_OutputBuffer_Enable;
     DAC_Init(DAC_Channel_1,&D); DAC_Cmd(DAC_Channel_1,ENABLE);
+    DAC_SetChannel1Data(DAC_Align_12b_R, 0);
     
     T.TIM_Period=0xFFFF; T.TIM_Prescaler=71; T.TIM_ClockDivision=TIM_CKD_DIV1; T.TIM_CounterMode=TIM_CounterMode_Up; TIM_TimeBaseInit(TIM3,&T);
     I.TIM_Channel=TIM_Channel_1; I.TIM_ICPolarity=TIM_ICPolarity_Falling; I.TIM_ICSelection=TIM_ICSelection_DirectTI;

@@ -5,95 +5,95 @@
 #include "delay.h"
 
 //////////////////////////////////////////////////////////////////////////////////
-//±¾³ÌĞòÖ»¹©Ñ§Ï°Ê¹ÓÃ£¬Î´¾­×÷ÕßĞí¿É£¬²»µÃÓÃÓÚÆäËüÈÎºÎÓÃÍ¾
-//ALIENTEK STM32F103¿ª·¢°å
-//2.4´ç/2.8´ç/3.5´ç/4.3´ç/7´ç TFTÒº¾§Çı¶¯
-//Ö§³ÖÇı¶¯ICĞÍºÅ°üÀ¨:ILI9341/NT35310/NT35510/SSD1963/ST7789 µÈ
-//ÕıµãÔ­×Ó@ALIENTEK
-//¼¼ÊõÂÛÌ³:www.openedv.com
-//´´½¨ÈÕÆÚ:2010/7/4
-//°æ±¾£ºV4.1
-//°æÈ¨ËùÓĞ£¬µÁ°æ±Ø¾¿¡£
-//Copyright(C) ¹ãÖİÊĞĞÇÒíµç×Ó¿Æ¼¼ÓĞÏŞ¹«Ë¾ 2014-2024
+//æœ¬ç¨‹åºåªä¾›å­¦ä¹ ä½¿ç”¨ï¼Œæœªç»ä½œè€…è®¸å¯ï¼Œä¸å¾—ç”¨äºå…¶å®ƒä»»ä½•ç”¨é€”
+//ALIENTEK STM32F103å¼€å‘æ¿
+//2.4å¯¸/2.8å¯¸/3.5å¯¸/4.3å¯¸/7å¯¸ TFTæ¶²æ™¶é©±åŠ¨
+//æ”¯æŒé©±åŠ¨ICå‹å·åŒ…æ‹¬:ILI9341/NT35310/NT35510/SSD1963/ST7789 ç­‰
+//æ­£ç‚¹åŸå­@ALIENTEK
+//æŠ€æœ¯è®ºå›:www.openedv.com
+//åˆ›å»ºæ—¥æœŸ:2010/7/4
+//ç‰ˆæœ¬ï¼šV4.1
+//ç‰ˆæƒæ‰€æœ‰ï¼Œç›—ç‰ˆå¿…ç©¶ã€‚
+//Copyright(C) å¹¿å·å¸‚æ˜Ÿç¿¼ç”µå­ç§‘æŠ€æœ‰é™å…¬å¸ 2014-2024
 //All rights reserved
 //********************************************************************************
 //V4.0 20211110
-//1£¬È¥µô´ó²¿·Ö²»³£ÓÃÇı¶¯ICµÄÖ§³Ö
-//2£¬ĞÂÔö¶ÔST7789Çı¶¯ICµÄÖ§³Ö
-//3£¬ÓÅ»¯´úÂë½á¹¹£¨¾«¼òÔ´Âë£©
+//1ï¼Œå»æ‰å¤§éƒ¨åˆ†ä¸å¸¸ç”¨é©±åŠ¨ICçš„æ”¯æŒ
+//2ï¼Œæ–°å¢å¯¹ST7789é©±åŠ¨ICçš„æ”¯æŒ
+//3ï¼Œä¼˜åŒ–ä»£ç ç»“æ„ï¼ˆç²¾ç®€æºç ï¼‰
 //V4.1 20211208
-//ĞŞ¸ÄNT5510 ID¶ÁÈ¡·½Ê½,¸ÄÎªÏÈ·¢ËÍÃØÔ¿,È»ºó¶ÁÈ¡C500ºÍC501,´Ó¶ø»ñÈ¡ÕıÈ·µÄID(0X5510)
+//ä¿®æ”¹NT5510 IDè¯»å–æ–¹å¼,æ”¹ä¸ºå…ˆå‘é€ç§˜é’¥,ç„¶åè¯»å–C500å’ŒC501,ä»è€Œè·å–æ­£ç¡®çš„ID(0X5510)
 //V4.2 20211222
-//½â¾öÒòNT5510 ID¶ÁÈ¡£¨·¢ËÍC501Ö¸Áî£©µ¼ÖÂSSD1963Îó´¥·¢Èí¼ş¸´Î»½ø¶ø¶ÁÈ¡²»µ½IDÎÊÌâ£¬¼ÓÑÓÊ±½â¾ö
+//è§£å†³å› NT5510 IDè¯»å–ï¼ˆå‘é€C501æŒ‡ä»¤ï¼‰å¯¼è‡´SSD1963è¯¯è§¦å‘è½¯ä»¶å¤ä½è¿›è€Œè¯»å–ä¸åˆ°IDé—®é¢˜ï¼ŒåŠ å»¶æ—¶è§£å†³
 //////////////////////////////////////////////////////////////////////////////////
 
-//LCDµÄ»­±ÊÑÕÉ«ºÍ±³¾°É«
-u16 POINT_COLOR=0x0000;         //»­±ÊÑÕÉ«
-u16 BACK_COLOR=0xFFFF;          //±³¾°É« 
+//LCDçš„ç”»ç¬”é¢œè‰²å’ŒèƒŒæ™¯è‰²
+u16 POINT_COLOR=0x0000;         //ç”»ç¬”é¢œè‰²
+u16 BACK_COLOR=0xFFFF;          //èƒŒæ™¯è‰² 
   
-//¹ÜÀíLCDÖØÒª²ÎÊı
-//Ä¬ÈÏÎªÊúÆÁ
+//ç®¡ç†LCDé‡è¦å‚æ•°
+//é»˜è®¤ä¸ºç«–å±
 _lcd_dev lcddev;
 
-//Ğ´¼Ä´æÆ÷º¯Êı
-//regval:¼Ä´æÆ÷Öµ
+//å†™å¯„å­˜å™¨å‡½æ•°
+//regval:å¯„å­˜å™¨å€¼
 void LCD_WR_REG(u16 regval)
 {
-    LCD->LCD_REG=regval;        //Ğ´ÈëÒªĞ´µÄ¼Ä´æÆ÷ĞòºÅ
+    LCD->LCD_REG=regval;        //å†™å…¥è¦å†™çš„å¯„å­˜å™¨åºå·
 }
 
-//Ğ´LCDÊı¾İ
-//data:ÒªĞ´ÈëµÄÖµ
+//å†™LCDæ•°æ®
+//data:è¦å†™å…¥çš„å€¼
 void LCD_WR_DATA(u16 data)
 {
     LCD->LCD_RAM=data;
 }
 
-//¶ÁLCDÊı¾İ
-//·µ»ØÖµ:¶Áµ½µÄÖµ
+//è¯»LCDæ•°æ®
+//è¿”å›å€¼:è¯»åˆ°çš„å€¼
 u16 LCD_RD_DATA(void)
 {
-    vu16 ram;                   //·ÀÖ¹±»ÓÅ»¯
+    vu16 ram;                   //é˜²æ­¢è¢«ä¼˜åŒ–
     ram=LCD->LCD_RAM;
     return ram;	 
 }
 
-//Ğ´¼Ä´æÆ÷
-//LCD_Reg:¼Ä´æÆ÷µØÖ·
-//LCD_RegValue:ÒªĞ´ÈëµÄÊı¾İ
+//å†™å¯„å­˜å™¨
+//LCD_Reg:å¯„å­˜å™¨åœ°å€
+//LCD_RegValue:è¦å†™å…¥çš„æ•°æ®
 void LCD_WriteReg(u16 LCD_Reg,u16 LCD_RegValue)
 {
-    LCD->LCD_REG = LCD_Reg;     //Ğ´ÈëÒªĞ´µÄ¼Ä´æÆ÷ĞòºÅ
-    LCD->LCD_RAM = LCD_RegValue;//Ğ´ÈëÊı¾İ
+    LCD->LCD_REG = LCD_Reg;     //å†™å…¥è¦å†™çš„å¯„å­˜å™¨åºå·
+    LCD->LCD_RAM = LCD_RegValue;//å†™å…¥æ•°æ®
 }
 
-//¶Á¼Ä´æÆ÷
-//LCD_Reg:¼Ä´æÆ÷µØÖ·
-//·µ»ØÖµ:¶Áµ½µÄÊı¾İ
+//è¯»å¯„å­˜å™¨
+//LCD_Reg:å¯„å­˜å™¨åœ°å€
+//è¿”å›å€¼:è¯»åˆ°çš„æ•°æ®
 u16 LCD_ReadReg(u16 LCD_Reg)
 {
-    LCD_WR_REG(LCD_Reg);        //Ğ´ÈëÒª¶ÁµÄ¼Ä´æÆ÷ĞòºÅ
+    LCD_WR_REG(LCD_Reg);        //å†™å…¥è¦è¯»çš„å¯„å­˜å™¨åºå·
     delay_us(5);
-    return LCD_RD_DATA();       //·µ»Ø¶Áµ½µÄÖµ
+    return LCD_RD_DATA();       //è¿”å›è¯»åˆ°çš„å€¼
 }
 
-//¿ªÊ¼Ğ´GRAM
+//å¼€å§‹å†™GRAM
 void LCD_WriteRAM_Prepare(void)
 {
     LCD->LCD_REG = lcddev.wramcmd;
 }
 
-//LCDĞ´GRAM
-//RGB_Code:ÑÕÉ«Öµ
+//LCDå†™GRAM
+//RGB_Code:é¢œè‰²å€¼
 void LCD_WriteRAM(u16 RGB_Code)
 {
-    LCD->LCD_RAM = RGB_Code;    //Ğ´Ê®ÁùÎ»GRAM
+    LCD->LCD_RAM = RGB_Code;    //å†™åå…­ä½GRAM
 }
 
-//´ÓILI93xx¶Á³öµÄÊı¾İÎªGBR¸ñÊ½£¬¶øÎÒÃÇĞ´ÈëµÄÊ±ºòÎªRGB¸ñÊ½¡£
-//Í¨¹ı¸Ãº¯Êı×ª»»
-//c:GBR¸ñÊ½µÄÑÕÉ«Öµ
-//·µ»ØÖµ£ºRGB¸ñÊ½µÄÑÕÉ«Öµ
+//ä»ILI93xxè¯»å‡ºçš„æ•°æ®ä¸ºGBRæ ¼å¼ï¼Œè€Œæˆ‘ä»¬å†™å…¥çš„æ—¶å€™ä¸ºRGBæ ¼å¼ã€‚
+//é€šè¿‡è¯¥å‡½æ•°è½¬æ¢
+//c:GBRæ ¼å¼çš„é¢œè‰²å€¼
+//è¿”å›å€¼ï¼šRGBæ ¼å¼çš„é¢œè‰²å€¼
 u16 LCD_BGR2RGB(u16 c)
 {
     u16  r, g, b, rgb;
@@ -104,83 +104,84 @@ u16 LCD_BGR2RGB(u16 c)
     return (rgb);
 }
 
-//µ±mdk -O1Ê±¼äÓÅ»¯Ê±ĞèÒªÉèÖÃ
-//ÑÓÊ±i
+//å½“mdk -O1æ—¶é—´ä¼˜åŒ–æ—¶éœ€è¦è®¾ç½®
+//å»¶æ—¶i
 void opt_delay(u8 i)
 {
-    while (i--);
+    volatile u8 cnt = i;
+    while (cnt--);
 }
 
-//¶ÁÈ¡¸öÄ³µãµÄÑÕÉ«Öµ
-//x,y:×ø±ê
-//·µ»ØÖµ:´ËµãµÄÑÕÉ«
+//è¯»å–ä¸ªæŸç‚¹çš„é¢œè‰²å€¼
+//x,y:åæ ‡
+//è¿”å›å€¼:æ­¤ç‚¹çš„é¢œè‰²
 u16 LCD_ReadPoint(u16 x, u16 y)
 {
     u16 r, g, b;
 
-    if (x >= lcddev.width || y >= lcddev.height)return 0;   //³¬¹ıÁË·¶Î§,Ö±½Ó·µ»Ø
+    if (x >= lcddev.width || y >= lcddev.height)return 0;   //è¶…è¿‡äº†èŒƒå›´,ç›´æ¥è¿”å›
 
     LCD_SetCursor(x, y);
 
-    if (lcddev.id == 0X5510)    //5510 ·¢ËÍ¶ÁGRAMÖ¸Áî
+    if (lcddev.id == 0X5510)    //5510 å‘é€è¯»GRAMæŒ‡ä»¤
     {
         LCD_WR_REG(0X2E00);
     }
-    else                        //ÆäËûIC(9341/5310/1963/7789)·¢ËÍ¶ÁGRAMÖ¸Áî
+    else                        //å…¶ä»–IC(9341/5310/1963/7789)å‘é€è¯»GRAMæŒ‡ä»¤
     {
         LCD_WR_REG(0X2E);
     }
 
-    r = LCD_RD_DATA();          //¼Ù¶Á
+    r = LCD_RD_DATA();          //å‡è¯»
 
-    if (lcddev.id == 0X1963)    //¶Ô1963À´Ëµ,ÊÇÕæ¶Á
+    if (lcddev.id == 0X1963)    //å¯¹1963æ¥è¯´,æ˜¯çœŸè¯»
     {
-        return r;               //1963Ö±½Ó¶Á¾Í¿ÉÒÔ
+        return r;               //1963ç›´æ¥è¯»å°±å¯ä»¥
     }
 
-    r = LCD_RD_DATA();          //Êµ¼Ê×ø±êÑÕÉ«
+    r = LCD_RD_DATA();          //å®é™…åæ ‡é¢œè‰²
 
-    //9341/5310/5510/7789 Òª·Ö2´Î¶Á³ö
+    //9341/5310/5510/7789 è¦åˆ†2æ¬¡è¯»å‡º
     b = LCD_RD_DATA();
-    g = r & 0XFF;               //¶ÔÓÚ 9341/5310/5510/7789, µÚÒ»´Î¶ÁÈ¡µÄÊÇRGµÄÖµ,RÔÚÇ°,GÔÚºó,¸÷Õ¼8Î»
+    g = r & 0XFF;               //å¯¹äº 9341/5310/5510/7789, ç¬¬ä¸€æ¬¡è¯»å–çš„æ˜¯RGçš„å€¼,Råœ¨å‰,Gåœ¨å,å„å 8ä½
     g <<= 8;
-    return (((r >> 11) << 11) | ((g >> 10) << 5) | (b >> 11));  // 9341/5310/5510/7789 ĞèÒª¹«Ê½×ª»»Ò»ÏÂ
+    return (((r >> 11) << 11) | ((g >> 10) << 5) | (b >> 11));  // 9341/5310/5510/7789 éœ€è¦å…¬å¼è½¬æ¢ä¸€ä¸‹
 }
 
-//LCD¿ªÆôÏÔÊ¾
+//LCDå¼€å¯æ˜¾ç¤º
 void LCD_DisplayOn(void)
 {
-    if (lcddev.id == 0X5510)    //5510¿ªÆôÏÔÊ¾Ö¸Áî
+    if (lcddev.id == 0X5510)    //5510å¼€å¯æ˜¾ç¤ºæŒ‡ä»¤
     {
-        LCD_WR_REG(0X2900);     //¿ªÆôÏÔÊ¾
+        LCD_WR_REG(0X2900);     //å¼€å¯æ˜¾ç¤º
     }
-    else                        //9341/5310/1963/7789 µÈ·¢ËÍ¿ªÆôÏÔÊ¾Ö¸Áî
+    else                        //9341/5310/1963/7789 ç­‰å‘é€å¼€å¯æ˜¾ç¤ºæŒ‡ä»¤
     {
-        LCD_WR_REG(0X29);       //¿ªÆôÏÔÊ¾
+        LCD_WR_REG(0X29);       //å¼€å¯æ˜¾ç¤º
     }
 }
 
-//LCD¹Ø±ÕÏÔÊ¾
+//LCDå…³é—­æ˜¾ç¤º
 void LCD_DisplayOff(void)
 {
-    if (lcddev.id == 0X5510)    //5510¹Ø±ÕÏÔÊ¾Ö¸Áî
+    if (lcddev.id == 0X5510)    //5510å…³é—­æ˜¾ç¤ºæŒ‡ä»¤
     {
-        LCD_WR_REG(0X2800);     //¹Ø±ÕÏÔÊ¾
+        LCD_WR_REG(0X2800);     //å…³é—­æ˜¾ç¤º
     }
-    else                        //9341/5310/1963/7789 µÈ·¢ËÍ¹Ø±ÕÏÔÊ¾Ö¸Áî
+    else                        //9341/5310/1963/7789 ç­‰å‘é€å…³é—­æ˜¾ç¤ºæŒ‡ä»¤
     {
-        LCD_WR_REG(0X28);       //¹Ø±ÕÏÔÊ¾
+        LCD_WR_REG(0X28);       //å…³é—­æ˜¾ç¤º
     }
 }
 
-//ÉèÖÃ¹â±êÎ»ÖÃ
-//Xpos:ºá×ø±ê
-//Ypos:×İ×ø±ê
+//è®¾ç½®å…‰æ ‡ä½ç½®
+//Xpos:æ¨ªåæ ‡
+//Ypos:çºµåæ ‡
 void LCD_SetCursor(u16 Xpos, u16 Ypos)
 {
     if (lcddev.id == 0X1963)
     {
-        if (lcddev.dir == 0)   //x×ø±êĞèÒª±ä»»
+        if (lcddev.dir == 0)   //xåæ ‡éœ€è¦å˜æ¢
         {
             Xpos = lcddev.width - 1 - Xpos;
             LCD_WR_REG(lcddev.setxcmd);
@@ -216,7 +217,7 @@ void LCD_SetCursor(u16 Xpos, u16 Ypos)
         LCD_WR_REG(lcddev.setycmd + 1);
         LCD_WR_DATA(Ypos & 0XFF);
     }
-    else     //9341/5310/7789µÈÉèÖÃ×ø±ê
+    else     //9341/5310/7789ç­‰è®¾ç½®åæ ‡
     {
         LCD_WR_REG(lcddev.setxcmd);
         LCD_WR_DATA(Xpos >> 8);
@@ -227,21 +228,21 @@ void LCD_SetCursor(u16 Xpos, u16 Ypos)
     }
 }
 
-//ÉèÖÃLCDµÄ×Ô¶¯É¨Ãè·½Ïò
-//dir:0~7,´ú±í8¸ö·½Ïò(¾ßÌå¶¨Òå¼ûlcd.h)
-//9341/5310/5510/1963/7789µÈICÒÑ¾­Êµ¼Ê²âÊÔ
-//×¢Òâ:ÆäËûº¯Êı¿ÉÄÜ»áÊÜµ½´Ëº¯ÊıÉèÖÃµÄÓ°Ïì(ÓÈÆäÊÇ9341),
-//ËùÒÔ,Ò»°ãÉèÖÃÎªL2R_U2D¼´¿É,Èç¹ûÉèÖÃÎªÆäËûÉ¨Ãè·½Ê½,¿ÉÄÜµ¼ÖÂÏÔÊ¾²»Õı³£.
+//è®¾ç½®LCDçš„è‡ªåŠ¨æ‰«ææ–¹å‘
+//dir:0~7,ä»£è¡¨8ä¸ªæ–¹å‘(å…·ä½“å®šä¹‰è§lcd.h)
+//9341/5310/5510/1963/7789ç­‰ICå·²ç»å®é™…æµ‹è¯•
+//æ³¨æ„:å…¶ä»–å‡½æ•°å¯èƒ½ä¼šå—åˆ°æ­¤å‡½æ•°è®¾ç½®çš„å½±å“(å°¤å…¶æ˜¯9341),
+//æ‰€ä»¥,ä¸€èˆ¬è®¾ç½®ä¸ºL2R_U2Då³å¯,å¦‚æœè®¾ç½®ä¸ºå…¶ä»–æ‰«ææ–¹å¼,å¯èƒ½å¯¼è‡´æ˜¾ç¤ºä¸æ­£å¸¸.
 void LCD_Scan_Dir(u8 dir)
 {
     u16 regval = 0;
     u16 dirreg = 0;
     u16 temp;
 
-    //ºáÆÁÊ±£¬¶Ô1963²»¸Ä±äÉ¨Ãè·½Ïò, ÆäËûIC¸Ä±äÉ¨Ãè·½Ïò£¡ÊúÆÁÊ±1963¸Ä±ä·½Ïò, ÆäËûIC²»¸Ä±äÉ¨Ãè·½Ïò
+    //æ¨ªå±æ—¶ï¼Œå¯¹1963ä¸æ”¹å˜æ‰«ææ–¹å‘, å…¶ä»–ICæ”¹å˜æ‰«ææ–¹å‘ï¼ç«–å±æ—¶1963æ”¹å˜æ–¹å‘, å…¶ä»–ICä¸æ”¹å˜æ‰«ææ–¹å‘
     if ((lcddev.dir == 1 && lcddev.id != 0X1963) || (lcddev.dir == 0 && lcddev.id == 0X1963))
     {
-        switch (dir)   //·½Ïò×ª»»
+        switch (dir)   //æ–¹å‘è½¬æ¢
         {
             case 0:
                 dir = 6;
@@ -279,35 +280,35 @@ void LCD_Scan_Dir(u8 dir)
 
     switch (dir)
     {
-        case L2R_U2D://´Ó×óµ½ÓÒ,´ÓÉÏµ½ÏÂ
+        case L2R_U2D://ä»å·¦åˆ°å³,ä»ä¸Šåˆ°ä¸‹
             regval |= (0 << 7) | (0 << 6) | (0 << 5);
             break;
 
-        case L2R_D2U://´Ó×óµ½ÓÒ,´ÓÏÂµ½ÉÏ
+        case L2R_D2U://ä»å·¦åˆ°å³,ä»ä¸‹åˆ°ä¸Š
             regval |= (1 << 7) | (0 << 6) | (0 << 5);
             break;
 
-        case R2L_U2D://´ÓÓÒµ½×ó,´ÓÉÏµ½ÏÂ
+        case R2L_U2D://ä»å³åˆ°å·¦,ä»ä¸Šåˆ°ä¸‹
             regval |= (0 << 7) | (1 << 6) | (0 << 5);
             break;
 
-        case R2L_D2U://´ÓÓÒµ½×ó,´ÓÏÂµ½ÉÏ
+        case R2L_D2U://ä»å³åˆ°å·¦,ä»ä¸‹åˆ°ä¸Š
             regval |= (1 << 7) | (1 << 6) | (0 << 5);
             break;
 
-        case U2D_L2R://´ÓÉÏµ½ÏÂ,´Ó×óµ½ÓÒ
+        case U2D_L2R://ä»ä¸Šåˆ°ä¸‹,ä»å·¦åˆ°å³
             regval |= (0 << 7) | (0 << 6) | (1 << 5);
             break;
 
-        case U2D_R2L://´ÓÉÏµ½ÏÂ,´ÓÓÒµ½×ó
+        case U2D_R2L://ä»ä¸Šåˆ°ä¸‹,ä»å³åˆ°å·¦
             regval |= (0 << 7) | (1 << 6) | (1 << 5);
             break;
 
-        case D2U_L2R://´ÓÏÂµ½ÉÏ,´Ó×óµ½ÓÒ
+        case D2U_L2R://ä»ä¸‹åˆ°ä¸Š,ä»å·¦åˆ°å³
             regval |= (1 << 7) | (0 << 6) | (1 << 5);
             break;
 
-        case D2U_R2L://´ÓÏÂµ½ÉÏ,´ÓÓÒµ½×ó
+        case D2U_R2L://ä»ä¸‹åˆ°ä¸Š,ä»å³åˆ°å·¦
             regval |= (1 << 7) | (1 << 6) | (1 << 5);
             break;
     }
@@ -315,18 +316,18 @@ void LCD_Scan_Dir(u8 dir)
     if (lcddev.id == 0X5510)dirreg = 0X3600;
     else dirreg = 0X36;
 
-    if (lcddev.id == 0X9341 || lcddev.id == 0X7789)   //9341 & 7789 ÒªÉèÖÃBGRÎ»
+    if (lcddev.id == 0X9341 || lcddev.id == 0X7789)   //9341 & 7789 è¦è®¾ç½®BGRä½
     {
         regval |= 0X08;
     }
 
     LCD_WriteReg(dirreg, regval);
 
-    if (lcddev.id != 0X1963)   //1963²»×ö×ø±ê´¦Àí
+    if (lcddev.id != 0X1963)   //1963ä¸åšåæ ‡å¤„ç†
     {
         if (regval & 0X20)
         {
-            if (lcddev.width < lcddev.height)   //½»»»X,Y
+            if (lcddev.width < lcddev.height)   //äº¤æ¢X,Y
             {
                 temp = lcddev.width;
                 lcddev.width = lcddev.height;
@@ -335,7 +336,7 @@ void LCD_Scan_Dir(u8 dir)
         }
         else
         {
-            if (lcddev.width > lcddev.height)   //½»»»X,Y
+            if (lcddev.width > lcddev.height)   //äº¤æ¢X,Y
             {
                 temp = lcddev.width;
                 lcddev.width = lcddev.height;
@@ -344,7 +345,7 @@ void LCD_Scan_Dir(u8 dir)
         }
     }
 
-    //ÉèÖÃÏÔÊ¾ÇøÓò(¿ª´°)´óĞ¡
+    //è®¾ç½®æ˜¾ç¤ºåŒºåŸŸ(å¼€çª—)å¤§å°
     if (lcddev.id == 0X5510)
     {
         LCD_WR_REG(lcddev.setxcmd);
@@ -379,19 +380,19 @@ void LCD_Scan_Dir(u8 dir)
     }
 }
 
-//»­µã
-//x,y:×ø±ê
-//POINT_COLOR:´ËµãµÄÑÕÉ«
+//ç”»ç‚¹
+//x,y:åæ ‡
+//POINT_COLOR:æ­¤ç‚¹çš„é¢œè‰²
 void LCD_DrawPoint(u16 x, u16 y)
 {
-    LCD_SetCursor(x, y);        //ÉèÖÃ¹â±êÎ»ÖÃ
-    LCD_WriteRAM_Prepare();     //¿ªÊ¼Ğ´ÈëGRAM
+    LCD_SetCursor(x, y);        //è®¾ç½®å…‰æ ‡ä½ç½®
+    LCD_WriteRAM_Prepare();     //å¼€å§‹å†™å…¥GRAM
     LCD->LCD_RAM=POINT_COLOR; 
 }
 
-//¿ìËÙ»­µã
-//x,y:×ø±ê
-//color:ÑÕÉ«
+//å¿«é€Ÿç”»ç‚¹
+//x,y:åæ ‡
+//color:é¢œè‰²
 void LCD_Fast_DrawPoint(u16 x, u16 y, u16 color)
 {
     if (lcddev.id == 0X5510)
@@ -420,7 +421,7 @@ void LCD_Fast_DrawPoint(u16 x, u16 y, u16 color)
         LCD_WR_DATA(y >> 8);
         LCD_WR_DATA(y & 0XFF);
     }
-    else     //9341/5310/7789µÈÉèÖÃ×ø±ê
+    else     //9341/5310/7789ç­‰è®¾ç½®åæ ‡
     {
         LCD_WR_REG(lcddev.setxcmd);
         LCD_WR_DATA(x >> 8);
@@ -434,26 +435,26 @@ void LCD_Fast_DrawPoint(u16 x, u16 y, u16 color)
     LCD->LCD_RAM=color; 
 }
 
-//SSD1963 ±³¹âÉèÖÃ
-//pwm:±³¹âµÈ¼¶,0~100.Ô½´óÔ½ÁÁ.
+//SSD1963 èƒŒå…‰è®¾ç½®
+//pwm:èƒŒå…‰ç­‰çº§,0~100.è¶Šå¤§è¶Šäº®.
 void LCD_SSD_BackLightSet(u8 pwm)
 {
-    LCD_WR_REG(0xBE);           //ÅäÖÃPWMÊä³ö
-    LCD_WR_DATA(0x05);          //1ÉèÖÃPWMÆµÂÊ
-    LCD_WR_DATA(pwm * 2.55);    //2ÉèÖÃPWMÕ¼¿Õ±È
-    LCD_WR_DATA(0x01);          //3ÉèÖÃC
-    LCD_WR_DATA(0xFF);          //4ÉèÖÃD
-    LCD_WR_DATA(0x00);          //5ÉèÖÃE
-    LCD_WR_DATA(0x00);          //6ÉèÖÃF
+    LCD_WR_REG(0xBE);           //é…ç½®PWMè¾“å‡º
+    LCD_WR_DATA(0x05);          //1è®¾ç½®PWMé¢‘ç‡
+    LCD_WR_DATA(pwm * 2.55);    //2è®¾ç½®PWMå ç©ºæ¯”
+    LCD_WR_DATA(0x01);          //3è®¾ç½®C
+    LCD_WR_DATA(0xFF);          //4è®¾ç½®D
+    LCD_WR_DATA(0x00);          //5è®¾ç½®E
+    LCD_WR_DATA(0x00);          //6è®¾ç½®F
 }
 
-//ÉèÖÃLCDÏÔÊ¾·½Ïò
-//dir:0,ÊúÆÁ£»1,ºáÆÁ
+//è®¾ç½®LCDæ˜¾ç¤ºæ–¹å‘
+//dir:0,ç«–å±ï¼›1,æ¨ªå±
 void LCD_Display_Dir(u8 dir)
 {
-    lcddev.dir = dir;       //ÊúÆÁ/ºáÆÁ
+    lcddev.dir = dir;       //ç«–å±/æ¨ªå±
 
-    if (dir == 0)           //ÊúÆÁ
+    if (dir == 0)           //ç«–å±
     {
         lcddev.width = 240;
         lcddev.height = 320;
@@ -468,26 +469,26 @@ void LCD_Display_Dir(u8 dir)
         }
         else if (lcddev.id == 0X1963)
         {
-            lcddev.wramcmd = 0X2C;  //ÉèÖÃĞ´ÈëGRAMµÄÖ¸Áî
-            lcddev.setxcmd = 0X2B;  //ÉèÖÃĞ´X×ø±êÖ¸Áî
-            lcddev.setycmd = 0X2A;  //ÉèÖÃĞ´Y×ø±êÖ¸Áî
-            lcddev.width = 480;     //ÉèÖÃ¿í¶È480
-            lcddev.height = 800;    //ÉèÖÃ¸ß¶È800
+            lcddev.wramcmd = 0X2C;  //è®¾ç½®å†™å…¥GRAMçš„æŒ‡ä»¤
+            lcddev.setxcmd = 0X2B;  //è®¾ç½®å†™Xåæ ‡æŒ‡ä»¤
+            lcddev.setycmd = 0X2A;  //è®¾ç½®å†™Yåæ ‡æŒ‡ä»¤
+            lcddev.width = 480;     //è®¾ç½®å®½åº¦480
+            lcddev.height = 800;    //è®¾ç½®é«˜åº¦800
         }
-        else                        //ÆäËûIC, °üÀ¨: 9341 / 5310 / 7789µÈIC
+        else                        //å…¶ä»–IC, åŒ…æ‹¬: 9341 / 5310 / 7789ç­‰IC
         {
             lcddev.wramcmd = 0X2C;
             lcddev.setxcmd = 0X2A;
             lcddev.setycmd = 0X2B;
         }
 
-        if (lcddev.id == 0X5310)    //Èç¹ûÊÇ5310 Ôò±íÊ¾ÊÇ 320*480·Ö±æÂÊ
+        if (lcddev.id == 0X5310)    //å¦‚æœæ˜¯5310 åˆ™è¡¨ç¤ºæ˜¯ 320*480åˆ†è¾¨ç‡
         {
             lcddev.width = 320;
             lcddev.height = 480;
         }
     }
-    else     //ºáÆÁ
+    else     //æ¨ªå±
     {
         lcddev.width = 320;
         lcddev.height = 240;
@@ -502,40 +503,40 @@ void LCD_Display_Dir(u8 dir)
         }
         else if (lcddev.id == 0X1963)
         {
-            lcddev.wramcmd = 0X2C;  //ÉèÖÃĞ´ÈëGRAMµÄÖ¸Áî
-            lcddev.setxcmd = 0X2A;  //ÉèÖÃĞ´X×ø±êÖ¸Áî
-            lcddev.setycmd = 0X2B;  //ÉèÖÃĞ´Y×ø±êÖ¸Áî
-            lcddev.width = 800;     //ÉèÖÃ¿í¶È800
-            lcddev.height = 480;    //ÉèÖÃ¸ß¶È480
+            lcddev.wramcmd = 0X2C;  //è®¾ç½®å†™å…¥GRAMçš„æŒ‡ä»¤
+            lcddev.setxcmd = 0X2A;  //è®¾ç½®å†™Xåæ ‡æŒ‡ä»¤
+            lcddev.setycmd = 0X2B;  //è®¾ç½®å†™Yåæ ‡æŒ‡ä»¤
+            lcddev.width = 800;     //è®¾ç½®å®½åº¦800
+            lcddev.height = 480;    //è®¾ç½®é«˜åº¦480
         }
-        else                        //ÆäËûIC, °üÀ¨: 9341 / 5310 / 7789µÈIC
+        else                        //å…¶ä»–IC, åŒ…æ‹¬: 9341 / 5310 / 7789ç­‰IC
         {
             lcddev.wramcmd = 0X2C;
             lcddev.setxcmd = 0X2A;
             lcddev.setycmd = 0X2B;
         }
 
-        if (lcddev.id == 0X5310)    //Èç¹ûÊÇ5310 Ôò±íÊ¾ÊÇ 320*480·Ö±æÂÊ
+        if (lcddev.id == 0X5310)    //å¦‚æœæ˜¯5310 åˆ™è¡¨ç¤ºæ˜¯ 320*480åˆ†è¾¨ç‡
         {
             lcddev.width = 480;
             lcddev.height = 320;
         }
     }
 
-    LCD_Scan_Dir(DFT_SCAN_DIR);     //Ä¬ÈÏÉ¨Ãè·½Ïò
+    LCD_Scan_Dir(DFT_SCAN_DIR);     //é»˜è®¤æ‰«ææ–¹å‘
 }
 
-//ÉèÖÃ´°¿Ú,²¢×Ô¶¯ÉèÖÃ»­µã×ø±êµ½´°¿Ú×óÉÏ½Ç(sx,sy).
-//sx,sy:´°¿ÚÆğÊ¼×ø±ê(×óÉÏ½Ç)
-//width,height:´°¿Ú¿í¶ÈºÍ¸ß¶È,±ØĞë´óÓÚ0!!
-//´°Ìå´óĞ¡:width*height.
+//è®¾ç½®çª—å£,å¹¶è‡ªåŠ¨è®¾ç½®ç”»ç‚¹åæ ‡åˆ°çª—å£å·¦ä¸Šè§’(sx,sy).
+//sx,sy:çª—å£èµ·å§‹åæ ‡(å·¦ä¸Šè§’)
+//width,height:çª—å£å®½åº¦å’Œé«˜åº¦,å¿…é¡»å¤§äº0!!
+//çª—ä½“å¤§å°:width*height.
 void LCD_Set_Window(u16 sx, u16 sy, u16 width, u16 height)
 {
     u16 twidth, theight;
     twidth = sx + width - 1;
     theight = sy + height - 1;
 
-    if (lcddev.id == 0X1963 && lcddev.dir != 1)     //1963ÊúÆÁÌØÊâ´¦Àí
+    if (lcddev.id == 0X1963 && lcddev.dir != 1)     //1963ç«–å±ç‰¹æ®Šå¤„ç†
     {
         sx = lcddev.width - width - sx;
         height = sy + height - 1;
@@ -569,7 +570,7 @@ void LCD_Set_Window(u16 sx, u16 sy, u16 width, u16 height)
         LCD_WR_REG(lcddev.setycmd + 3);
         LCD_WR_DATA(theight & 0XFF);
     }
-    else     //9341/5310/7789/1963ºáÆÁ µÈ ÉèÖÃ´°¿Ú
+    else     //9341/5310/7789/1963æ¨ªå± ç­‰ è®¾ç½®çª—å£
     {
         LCD_WR_REG(lcddev.setxcmd);
         LCD_WR_DATA(sx >> 8);
@@ -584,9 +585,9 @@ void LCD_Set_Window(u16 sx, u16 sy, u16 width, u16 height)
     }
 }
 
-//³õÊ¼»¯lcd
-//¸Ã³õÊ¼»¯º¯Êı¿ÉÒÔ³õÊ¼»¯¸÷ÖÖILI93XXÒº¾§,µ«ÊÇÆäËûº¯ÊıÊÇ»ùÓÚILI9320µÄ!!!
-//ÔÚÆäËûĞÍºÅµÄÇı¶¯Ğ¾Æ¬ÉÏÃ»ÓĞ²âÊÔ!
+//åˆå§‹åŒ–lcd
+//è¯¥åˆå§‹åŒ–å‡½æ•°å¯ä»¥åˆå§‹åŒ–å„ç§ILI93XXæ¶²æ™¶,ä½†æ˜¯å…¶ä»–å‡½æ•°æ˜¯åŸºäºILI9320çš„!!!
+//åœ¨å…¶ä»–å‹å·çš„é©±åŠ¨èŠ¯ç‰‡ä¸Šæ²¡æœ‰æµ‹è¯•!
 void LCD_Init(void)
 {
     GPIO_InitTypeDef GPIO_InitStructure;
@@ -594,137 +595,137 @@ void LCD_Init(void)
     FSMC_NORSRAMTimingInitTypeDef  readWriteTiming; 
     FSMC_NORSRAMTimingInitTypeDef  writeTiming;
 
-    RCC_AHBPeriphClockCmd(RCC_AHBPeriph_FSMC,ENABLE);   //Ê¹ÄÜFSMCÊ±ÖÓ
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB|RCC_APB2Periph_GPIOD|RCC_APB2Periph_GPIOE|RCC_APB2Periph_GPIOG,ENABLE); //Ê¹ÄÜPORTB,D,E,GÒÔ¼°AFIO¸´ÓÃ¹¦ÄÜÊ±ÖÓ
+    RCC_AHBPeriphClockCmd(RCC_AHBPeriph_FSMC,ENABLE);   //ä½¿èƒ½FSMCæ—¶é’Ÿ
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB|RCC_APB2Periph_GPIOD|RCC_APB2Periph_GPIOE|RCC_APB2Periph_GPIOG,ENABLE); //ä½¿èƒ½PORTB,D,E,Gä»¥åŠAFIOå¤ç”¨åŠŸèƒ½æ—¶é’Ÿ
 
-    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_0;           //PB0 ÍÆÍìÊä³ö ±³¹â
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_Out_PP;    //ÍÆÍìÊä³ö
+    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_0;           //PB0 æ¨æŒ½è¾“å‡º èƒŒå…‰
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_Out_PP;    //æ¨æŒ½è¾“å‡º
     GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
     GPIO_Init(GPIOB, &GPIO_InitStructure);
 
-    //PORTD¸´ÓÃÍÆÍìÊä³ö
-    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_0|GPIO_Pin_1|GPIO_Pin_4|GPIO_Pin_5|GPIO_Pin_8|GPIO_Pin_9|GPIO_Pin_10|GPIO_Pin_14|GPIO_Pin_15;    //PORTD¸´ÓÃÍÆÍìÊä³ö
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;     //¸´ÓÃÍÆÍìÊä³ö
+    //PORTDå¤ç”¨æ¨æŒ½è¾“å‡º
+    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_0|GPIO_Pin_1|GPIO_Pin_4|GPIO_Pin_5|GPIO_Pin_8|GPIO_Pin_9|GPIO_Pin_10|GPIO_Pin_14|GPIO_Pin_15;    //PORTDå¤ç”¨æ¨æŒ½è¾“å‡º
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;     //å¤ç”¨æ¨æŒ½è¾“å‡º
     GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
     GPIO_Init(GPIOD, &GPIO_InitStructure); 
      
-    //PORTE¸´ÓÃÍÆÍìÊä³ö
-    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_7|GPIO_Pin_8|GPIO_Pin_9|GPIO_Pin_10|GPIO_Pin_11|GPIO_Pin_12|GPIO_Pin_13|GPIO_Pin_14|GPIO_Pin_15; //PORTE¸´ÓÃÍÆÍìÊä³ö
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;     //¸´ÓÃÍÆÍìÊä³ö
+    //PORTEå¤ç”¨æ¨æŒ½è¾“å‡º
+    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_7|GPIO_Pin_8|GPIO_Pin_9|GPIO_Pin_10|GPIO_Pin_11|GPIO_Pin_12|GPIO_Pin_13|GPIO_Pin_14|GPIO_Pin_15; //PORTEå¤ç”¨æ¨æŒ½è¾“å‡º
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;     //å¤ç”¨æ¨æŒ½è¾“å‡º
     GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
     GPIO_Init(GPIOE, &GPIO_InitStructure);
 
-    //PORTG12¸´ÓÃÍÆÍìÊä³ö P0RTG0-->RS
-    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_0|GPIO_Pin_12;   //PORTD¸´ÓÃÍÆÍìÊä³ö
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;         //¸´ÓÃÍÆÍìÊä³ö
+    //PORTG12å¤ç”¨æ¨æŒ½è¾“å‡º P0RTG0-->RS
+    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_0|GPIO_Pin_12;   //PORTDå¤ç”¨æ¨æŒ½è¾“å‡º
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;         //å¤ç”¨æ¨æŒ½è¾“å‡º
     GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
     GPIO_Init(GPIOG, &GPIO_InitStructure); 
 
-    readWriteTiming.FSMC_AddressSetupTime = 0x01;   //µØÖ·½¨Á¢Ê±¼ä£¨ADDSET£©Îª2¸öHCLK 1/36M=27ns
-    readWriteTiming.FSMC_AddressHoldTime = 0x00;    //µØÖ·±£³ÖÊ±¼ä£¨ADDHLD£©Ä£Ê½AÎ´ÓÃµ½
-    readWriteTiming.FSMC_DataSetupTime = 0x0f;      //Êı¾İ±£´æÊ±¼äÎª16¸öHCLK,ÒòÎªÒº¾§Çı¶¯ICµÄ¶ÁÊı¾İµÄÊ±ºò£¬ËÙ¶È²»ÄÜÌ«¿ì£¬ÓÈÆä¶Ô1289Õâ¸öIC¡£
+    readWriteTiming.FSMC_AddressSetupTime = 0x01;   //åœ°å€å»ºç«‹æ—¶é—´ï¼ˆADDSETï¼‰ä¸º2ä¸ªHCLK 1/36M=27ns
+    readWriteTiming.FSMC_AddressHoldTime = 0x00;    //åœ°å€ä¿æŒæ—¶é—´ï¼ˆADDHLDï¼‰æ¨¡å¼Aæœªç”¨åˆ°
+    readWriteTiming.FSMC_DataSetupTime = 0x0f;      //æ•°æ®ä¿å­˜æ—¶é—´ä¸º16ä¸ªHCLK,å› ä¸ºæ¶²æ™¶é©±åŠ¨ICçš„è¯»æ•°æ®çš„æ—¶å€™ï¼Œé€Ÿåº¦ä¸èƒ½å¤ªå¿«ï¼Œå°¤å…¶å¯¹1289è¿™ä¸ªICã€‚
     readWriteTiming.FSMC_BusTurnAroundDuration = 0x00;
     readWriteTiming.FSMC_CLKDivision = 0x00;
     readWriteTiming.FSMC_DataLatency = 0x00;
-    readWriteTiming.FSMC_AccessMode = FSMC_AccessMode_A;    //Ä£Ê½A 
+    readWriteTiming.FSMC_AccessMode = FSMC_AccessMode_A;    //æ¨¡å¼A 
 
 
-    writeTiming.FSMC_AddressSetupTime = 0x00;   //µØÖ·½¨Á¢Ê±¼ä£¨ADDSET£©Îª1¸öHCLK
-    writeTiming.FSMC_AddressHoldTime = 0x00;    //µØÖ·±£³ÖÊ±¼ä£¨ADDHLD£©Ä£Ê½AÎ´ÓÃµ½
-    writeTiming.FSMC_DataSetupTime = 0x03;      //Êı¾İ±£´æÊ±¼äÎª4¸öHCLK
+    writeTiming.FSMC_AddressSetupTime = 0x00;   //åœ°å€å»ºç«‹æ—¶é—´ï¼ˆADDSETï¼‰ä¸º1ä¸ªHCLK
+    writeTiming.FSMC_AddressHoldTime = 0x00;    //åœ°å€ä¿æŒæ—¶é—´ï¼ˆADDHLDï¼‰æ¨¡å¼Aæœªç”¨åˆ°
+    writeTiming.FSMC_DataSetupTime = 0x03;      //æ•°æ®ä¿å­˜æ—¶é—´ä¸º4ä¸ªHCLK
     writeTiming.FSMC_BusTurnAroundDuration = 0x00;
     writeTiming.FSMC_CLKDivision = 0x00;
     writeTiming.FSMC_DataLatency = 0x00;
-    writeTiming.FSMC_AccessMode = FSMC_AccessMode_A;    //Ä£Ê½A 
+    writeTiming.FSMC_AccessMode = FSMC_AccessMode_A;    //æ¨¡å¼A 
 
 
-    FSMC_NORSRAMInitStructure.FSMC_Bank = FSMC_Bank1_NORSRAM4;                      //ÕâÀïÎÒÃÇÊ¹ÓÃNE4£¬Ò²¾Í¶ÔÓ¦BTCR[6],[7]¡£
-    FSMC_NORSRAMInitStructure.FSMC_DataAddressMux = FSMC_DataAddressMux_Disable;    //²»¸´ÓÃÊı¾İµØÖ·
+    FSMC_NORSRAMInitStructure.FSMC_Bank = FSMC_Bank1_NORSRAM4;                      //è¿™é‡Œæˆ‘ä»¬ä½¿ç”¨NE4ï¼Œä¹Ÿå°±å¯¹åº”BTCR[6],[7]ã€‚
+    FSMC_NORSRAMInitStructure.FSMC_DataAddressMux = FSMC_DataAddressMux_Disable;    //ä¸å¤ç”¨æ•°æ®åœ°å€
     FSMC_NORSRAMInitStructure.FSMC_MemoryType =FSMC_MemoryType_SRAM;                //FSMC_MemoryType_SRAM;  SRAM
-    FSMC_NORSRAMInitStructure.FSMC_MemoryDataWidth = FSMC_MemoryDataWidth_16b;      //´æ´¢Æ÷Êı¾İ¿í¶ÈÎª16bit
+    FSMC_NORSRAMInitStructure.FSMC_MemoryDataWidth = FSMC_MemoryDataWidth_16b;      //å­˜å‚¨å™¨æ•°æ®å®½åº¦ä¸º16bit
     FSMC_NORSRAMInitStructure.FSMC_BurstAccessMode =FSMC_BurstAccessMode_Disable;   //FSMC_BurstAccessMode_Disable;
     FSMC_NORSRAMInitStructure.FSMC_WaitSignalPolarity = FSMC_WaitSignalPolarity_Low;
     FSMC_NORSRAMInitStructure.FSMC_AsynchronousWait=FSMC_AsynchronousWait_Disable; 
     FSMC_NORSRAMInitStructure.FSMC_WrapMode = FSMC_WrapMode_Disable;   
     FSMC_NORSRAMInitStructure.FSMC_WaitSignalActive = FSMC_WaitSignalActive_BeforeWaitState;  
-    FSMC_NORSRAMInitStructure.FSMC_WriteOperation = FSMC_WriteOperation_Enable;     //´æ´¢Æ÷Ğ´Ê¹ÄÜ
+    FSMC_NORSRAMInitStructure.FSMC_WriteOperation = FSMC_WriteOperation_Enable;     //å­˜å‚¨å™¨å†™ä½¿èƒ½
     FSMC_NORSRAMInitStructure.FSMC_WaitSignal = FSMC_WaitSignal_Disable;   
-    FSMC_NORSRAMInitStructure.FSMC_ExtendedMode = FSMC_ExtendedMode_Enable;         //¶ÁĞ´Ê¹ÓÃ²»Í¬µÄÊ±Ğò
+    FSMC_NORSRAMInitStructure.FSMC_ExtendedMode = FSMC_ExtendedMode_Enable;         //è¯»å†™ä½¿ç”¨ä¸åŒçš„æ—¶åº
     FSMC_NORSRAMInitStructure.FSMC_WriteBurst = FSMC_WriteBurst_Disable; 
-    FSMC_NORSRAMInitStructure.FSMC_ReadWriteTimingStruct = &readWriteTiming;        //¶ÁĞ´Ê±Ğò
-    FSMC_NORSRAMInitStructure.FSMC_WriteTimingStruct = &writeTiming;                //Ğ´Ê±Ğò
+    FSMC_NORSRAMInitStructure.FSMC_ReadWriteTimingStruct = &readWriteTiming;        //è¯»å†™æ—¶åº
+    FSMC_NORSRAMInitStructure.FSMC_WriteTimingStruct = &writeTiming;                //å†™æ—¶åº
 
-    FSMC_NORSRAMInit(&FSMC_NORSRAMInitStructure);  //³õÊ¼»¯FSMCÅäÖÃ
+    FSMC_NORSRAMInit(&FSMC_NORSRAMInitStructure);  //åˆå§‹åŒ–FSMCé…ç½®
 
-    FSMC_NORSRAMCmd(FSMC_Bank1_NORSRAM4, ENABLE);  //Ê¹ÄÜBANK1 
+    FSMC_NORSRAMCmd(FSMC_Bank1_NORSRAM4, ENABLE);  //ä½¿èƒ½BANK1 
         
     delay_ms(50);       // delay 50 ms
     
-    //³¢ÊÔ9341 IDµÄ¶ÁÈ¡
+    //å°è¯•9341 IDçš„è¯»å–
     LCD_WR_REG(0XD3);
     lcddev.id = LCD_RD_DATA();          //dummy read
-    lcddev.id = LCD_RD_DATA();          //¶Áµ½0X00
-    lcddev.id = LCD_RD_DATA();          //¶ÁÈ¡0X93
+    lcddev.id = LCD_RD_DATA();          //è¯»åˆ°0X00
+    lcddev.id = LCD_RD_DATA();          //è¯»å–0X93
     lcddev.id <<= 8;
-    lcddev.id |= LCD_RD_DATA();         //¶ÁÈ¡0X41
+    lcddev.id |= LCD_RD_DATA();         //è¯»å–0X41
     
-    if (lcddev.id != 0X9341)            //²»ÊÇ 9341 , ³¢ÊÔ¿´¿´ÊÇ²»ÊÇ ST7789
+    if (lcddev.id != 0X9341)            //ä¸æ˜¯ 9341 , å°è¯•çœ‹çœ‹æ˜¯ä¸æ˜¯ ST7789
     {
         LCD_WR_REG(0X04);
         lcddev.id = LCD_RD_DATA();      //dummy read
-        lcddev.id = LCD_RD_DATA();      //¶Áµ½0X85
-        lcddev.id = LCD_RD_DATA();      //¶ÁÈ¡0X85
+        lcddev.id = LCD_RD_DATA();      //è¯»åˆ°0X85
+        lcddev.id = LCD_RD_DATA();      //è¯»å–0X85
         lcddev.id <<= 8;
-        lcddev.id |= LCD_RD_DATA();     //¶ÁÈ¡0X52
+        lcddev.id |= LCD_RD_DATA();     //è¯»å–0X52
         
-        if (lcddev.id == 0X8552)        //½«8552µÄID×ª»»³É7789
+        if (lcddev.id == 0X8552)        //å°†8552çš„IDè½¬æ¢æˆ7789
         {
             lcddev.id = 0x7789;
         }
         
-        if (lcddev.id != 0x7789)        //Ò²²»ÊÇST7789, ³¢ÊÔÊÇ²»ÊÇ NT35310
+        if (lcddev.id != 0x7789)        //ä¹Ÿä¸æ˜¯ST7789, å°è¯•æ˜¯ä¸æ˜¯ NT35310
         {
             LCD_WR_REG(0XD4);
             lcddev.id = LCD_RD_DATA();  //dummy read
-            lcddev.id = LCD_RD_DATA();  //¶Á»Ø0X01
-            lcddev.id = LCD_RD_DATA();  //¶Á»Ø0X53
+            lcddev.id = LCD_RD_DATA();  //è¯»å›0X01
+            lcddev.id = LCD_RD_DATA();  //è¯»å›0X53
             lcddev.id <<= 8;
-            lcddev.id |= LCD_RD_DATA(); //ÕâÀï¶Á»Ø0X10
+            lcddev.id |= LCD_RD_DATA(); //è¿™é‡Œè¯»å›0X10
 
-            if (lcddev.id != 0X5310)    //Ò²²»ÊÇNT35310,³¢ÊÔ¿´¿´ÊÇ²»ÊÇNT35510
+            if (lcddev.id != 0X5310)    //ä¹Ÿä¸æ˜¯NT35310,å°è¯•çœ‹çœ‹æ˜¯ä¸æ˜¯NT35510
             {
-                //·¢ËÍÃØÔ¿£¨³§¼ÒÌá¹©,ÕÕ°á¼´¿É£©
+                //å‘é€ç§˜é’¥ï¼ˆå‚å®¶æä¾›,ç…§æ¬å³å¯ï¼‰
                 LCD_WriteReg(0xF000, 0x0055);
                 LCD_WriteReg(0xF001, 0x00AA);
                 LCD_WriteReg(0xF002, 0x0052);
                 LCD_WriteReg(0xF003, 0x0008);
                 LCD_WriteReg(0xF004, 0x0001);
 
-                LCD_WR_REG(0xC500);             //¶ÁÈ¡ID¸ß8Î»
-                lcddev.id = LCD_RD_DATA();      //¶Á»Ø0X55
+                LCD_WR_REG(0xC500);             //è¯»å–IDé«˜8ä½
+                lcddev.id = LCD_RD_DATA();      //è¯»å›0X55
                 lcddev.id <<= 8;
 
-                LCD_WR_REG(0xC501);             //¶ÁÈ¡IDµÍ8Î»
-                lcddev.id |= LCD_RD_DATA();     //¶Á»Ø0X10
+                LCD_WR_REG(0xC501);             //è¯»å–IDä½8ä½
+                lcddev.id |= LCD_RD_DATA();     //è¯»å›0X10
                 delay_ms(5);
                 
-                if (lcddev.id != 0X5510)        //Ò²²»ÊÇNT5510,³¢ÊÔ¿´¿´ÊÇ²»ÊÇSSD1963
+                if (lcddev.id != 0X5510)        //ä¹Ÿä¸æ˜¯NT5510,å°è¯•çœ‹çœ‹æ˜¯ä¸æ˜¯SSD1963
                 {
                     LCD_WR_REG(0XA1);
                     lcddev.id = LCD_RD_DATA();
-                    lcddev.id = LCD_RD_DATA();  //¶Á»Ø0X57
+                    lcddev.id = LCD_RD_DATA();  //è¯»å›0X57
                     lcddev.id <<= 8;
-                    lcddev.id |= LCD_RD_DATA(); //¶Á»Ø0X61
+                    lcddev.id |= LCD_RD_DATA(); //è¯»å›0X61
 
-                    if (lcddev.id == 0X5761)lcddev.id = 0X1963; //SSD1963¶Á»ØµÄIDÊÇ5761H,Îª·½±ãÇø·Ö,ÎÒÃÇÇ¿ÖÆÉèÖÃÎª1963
+                    if (lcddev.id == 0X5761)lcddev.id = 0X1963; //SSD1963è¯»å›çš„IDæ˜¯5761H,ä¸ºæ–¹ä¾¿åŒºåˆ†,æˆ‘ä»¬å¼ºåˆ¶è®¾ç½®ä¸º1963
                 }
             }
         }
     }
 
-    printf(" LCD ID:%x\r\n", lcddev.id); //´òÓ¡LCD ID
+    printf(" LCD ID:%x\r\n", lcddev.id); //æ‰“å°LCD ID
 
-    if (lcddev.id == 0X9341)    //9341³õÊ¼»¯
+    if (lcddev.id == 0X9341)    //9341åˆå§‹åŒ–
     {
         LCD_WR_REG(0xCF);
         LCD_WR_DATA(0x00);
@@ -819,7 +820,7 @@ void LCD_Init(void)
         delay_ms(120);
         LCD_WR_REG(0x29);       //display on
     }
-    else if (lcddev.id == 0x7789)   //7789³õÊ¼»¯
+    else if (lcddev.id == 0x7789)   //7789åˆå§‹åŒ–
     {
         LCD_WR_REG(0x11);
 
@@ -2008,9 +2009,9 @@ void LCD_Init(void)
     else if (lcddev.id == 0X1963)
     {
         LCD_WR_REG(0xE2);       //Set PLL with OSC = 10MHz (hardware),	Multiplier N = 35, 250MHz < VCO < 800MHz = OSC*(N+1), VCO = 300MHz
-        LCD_WR_DATA(0x1D);      //²ÎÊı1
-        LCD_WR_DATA(0x02);      //²ÎÊı2 Divider M = 2, PLL = 300/(M+1) = 100MHz
-        LCD_WR_DATA(0x04);      //²ÎÊı3 Validate M and N values
+        LCD_WR_DATA(0x1D);      //å‚æ•°1
+        LCD_WR_DATA(0x02);      //å‚æ•°2 Divider M = 2, PLL = 300/(M+1) = 100MHz
+        LCD_WR_DATA(0x04);      //å‚æ•°3 Validate M and N values
         delay_us(100);
         LCD_WR_REG(0xE0);       // Start PLL command
         LCD_WR_DATA(0x01);      // enable PLL
@@ -2018,23 +2019,23 @@ void LCD_Init(void)
         LCD_WR_REG(0xE0);       // Start PLL command again
         LCD_WR_DATA(0x03);      // now, use PLL output as system clock
         delay_ms(12);
-        LCD_WR_REG(0x01);       //Èí¸´Î»
+        LCD_WR_REG(0x01);       //è½¯å¤ä½
         delay_ms(10);
 
-        LCD_WR_REG(0xE6);       //ÉèÖÃÏñËØÆµÂÊ,33Mhz
+        LCD_WR_REG(0xE6);       //è®¾ç½®åƒç´ é¢‘ç‡,33Mhz
         LCD_WR_DATA(0x2F);
         LCD_WR_DATA(0xFF);
         LCD_WR_DATA(0xFF);
 
-        LCD_WR_REG(0xB0);       //ÉèÖÃLCDÄ£Ê½
-        LCD_WR_DATA(0x20);      //24Î»Ä£Ê½
-        LCD_WR_DATA(0x00);      //TFT Ä£Ê½
+        LCD_WR_REG(0xB0);       //è®¾ç½®LCDæ¨¡å¼
+        LCD_WR_DATA(0x20);      //24ä½æ¨¡å¼
+        LCD_WR_DATA(0x00);      //TFT æ¨¡å¼
 
-        LCD_WR_DATA((SSD_HOR_RESOLUTION - 1) >> 8); //ÉèÖÃLCDË®Æ½ÏñËØ
+        LCD_WR_DATA((SSD_HOR_RESOLUTION - 1) >> 8); //è®¾ç½®LCDæ°´å¹³åƒç´ 
         LCD_WR_DATA(SSD_HOR_RESOLUTION - 1);
-        LCD_WR_DATA((SSD_VER_RESOLUTION - 1) >> 8); //ÉèÖÃLCD´¹Ö±ÏñËØ
+        LCD_WR_DATA((SSD_VER_RESOLUTION - 1) >> 8); //è®¾ç½®LCDå‚ç›´åƒç´ 
         LCD_WR_DATA(SSD_VER_RESOLUTION - 1);
-        LCD_WR_DATA(0x00);      //RGBĞòÁĞ
+        LCD_WR_DATA(0x00);      //RGBåºåˆ—
 
         LCD_WR_REG(0xB4);       //Set horizontal period
         LCD_WR_DATA((SSD_HT - 1) >> 8);
@@ -2054,46 +2055,46 @@ void LCD_Init(void)
         LCD_WR_DATA(0x00);
         LCD_WR_DATA(0x00);
 
-        LCD_WR_REG(0xF0);       //ÉèÖÃSSD1963ÓëCPU½Ó¿ÚÎª16bit
+        LCD_WR_REG(0xF0);       //è®¾ç½®SSD1963ä¸CPUæ¥å£ä¸º16bit
         LCD_WR_DATA(0x03);      //16-bit(565 format) data for 16bpp
 
-        LCD_WR_REG(0x29);       //¿ªÆôÏÔÊ¾
-        //ÉèÖÃPWMÊä³ö  ±³¹âÍ¨¹ıÕ¼¿Õ±È¿Éµ÷
-        LCD_WR_REG(0xD0);       //ÉèÖÃ×Ô¶¯°×Æ½ºâDBC
+        LCD_WR_REG(0x29);       //å¼€å¯æ˜¾ç¤º
+        //è®¾ç½®PWMè¾“å‡º  èƒŒå…‰é€šè¿‡å ç©ºæ¯”å¯è°ƒ
+        LCD_WR_REG(0xD0);       //è®¾ç½®è‡ªåŠ¨ç™½å¹³è¡¡DBC
         LCD_WR_DATA(0x00);      //disable
 
-        LCD_WR_REG(0xBE);       //ÅäÖÃPWMÊä³ö
-        LCD_WR_DATA(0x05);      //1ÉèÖÃPWMÆµÂÊ
-        LCD_WR_DATA(0xFE);      //2ÉèÖÃPWMÕ¼¿Õ±È
-        LCD_WR_DATA(0x01);      //3ÉèÖÃC
-        LCD_WR_DATA(0x00);      //4ÉèÖÃD
-        LCD_WR_DATA(0x00);      //5ÉèÖÃE
-        LCD_WR_DATA(0x00);      //6ÉèÖÃF
+        LCD_WR_REG(0xBE);       //é…ç½®PWMè¾“å‡º
+        LCD_WR_DATA(0x05);      //1è®¾ç½®PWMé¢‘ç‡
+        LCD_WR_DATA(0xFE);      //2è®¾ç½®PWMå ç©ºæ¯”
+        LCD_WR_DATA(0x01);      //3è®¾ç½®C
+        LCD_WR_DATA(0x00);      //4è®¾ç½®D
+        LCD_WR_DATA(0x00);      //5è®¾ç½®E
+        LCD_WR_DATA(0x00);      //6è®¾ç½®F
 
-        LCD_WR_REG(0xB8);       //ÉèÖÃGPIOÅäÖÃ
-        LCD_WR_DATA(0x03);      //2¸öIO¿ÚÉèÖÃ³ÉÊä³ö
-        LCD_WR_DATA(0x01);      //GPIOÊ¹ÓÃÕı³£µÄIO¹¦ÄÜ
+        LCD_WR_REG(0xB8);       //è®¾ç½®GPIOé…ç½®
+        LCD_WR_DATA(0x03);      //2ä¸ªIOå£è®¾ç½®æˆè¾“å‡º
+        LCD_WR_DATA(0x01);      //GPIOä½¿ç”¨æ­£å¸¸çš„IOåŠŸèƒ½
         LCD_WR_REG(0xBA);
-        LCD_WR_DATA(0X01);      //GPIO[1:0]=01,¿ØÖÆLCD·½Ïò
+        LCD_WR_DATA(0X01);      //GPIO[1:0]=01,æ§åˆ¶LCDæ–¹å‘
 
-        LCD_SSD_BackLightSet(100);//±³¹âÉèÖÃÎª×îÁÁ
+        LCD_SSD_BackLightSet(100);//èƒŒå…‰è®¾ç½®ä¸ºæœ€äº®
     }
     
-    LCD_Display_Dir(0);         //Ä¬ÈÏÎªÊúÆÁ
-    LCD_LED = 1;                //µãÁÁ±³¹â
+    LCD_Display_Dir(0);         //é»˜è®¤ä¸ºç«–å±
+    LCD_LED = 1;                //ç‚¹äº®èƒŒå…‰
     LCD_Clear(WHITE);
 }  
 
-//ÇåÆÁº¯Êı
-//color:ÒªÇåÆÁµÄÌî³äÉ«
+//æ¸…å±å‡½æ•°
+//color:è¦æ¸…å±çš„å¡«å……è‰²
 void LCD_Clear(u16 color)
 {
     u32 index = 0;
     u32 totalpoint = lcddev.width;
-    totalpoint *= lcddev.height;    //µÃµ½×ÜµãÊı
+    totalpoint *= lcddev.height;    //å¾—åˆ°æ€»ç‚¹æ•°
 
-    LCD_SetCursor(0x00, 0x0000);    //ÉèÖÃ¹â±êÎ»ÖÃ
-    LCD_WriteRAM_Prepare();         //¿ªÊ¼Ğ´ÈëGRAM
+    LCD_SetCursor(0x00, 0x0000);    //è®¾ç½®å…‰æ ‡ä½ç½®
+    LCD_WriteRAM_Prepare();         //å¼€å§‹å†™å…¥GRAM
 
     for (index = 0; index < totalpoint; index++)
     {
@@ -2101,10 +2102,10 @@ void LCD_Clear(u16 color)
     }
 }
 
-//ÔÚÖ¸¶¨ÇøÓòÄÚÌî³äÖ¸¶¨ÑÕÉ«
-//ÇøÓò´óĞ¡:(xend-xsta+1)*(yend-ysta+1)
+//åœ¨æŒ‡å®šåŒºåŸŸå†…å¡«å……æŒ‡å®šé¢œè‰²
+//åŒºåŸŸå¤§å°:(xend-xsta+1)*(yend-ysta+1)
 //xsta
-//color:ÒªÌî³äµÄÑÕÉ«
+//color:è¦å¡«å……çš„é¢œè‰²
 void LCD_Fill(u16 sx, u16 sy, u16 ex, u16 ey, u16 color)
 {
     u16 i, j;
@@ -2114,53 +2115,53 @@ void LCD_Fill(u16 sx, u16 sy, u16 ex, u16 ey, u16 color)
 
     for (i = sy; i <= ey; i++)
     {
-        LCD_SetCursor(sx, i);       //ÉèÖÃ¹â±êÎ»ÖÃ
-        LCD_WriteRAM_Prepare();     //¿ªÊ¼Ğ´ÈëGRAM
+        LCD_SetCursor(sx, i);       //è®¾ç½®å…‰æ ‡ä½ç½®
+        LCD_WriteRAM_Prepare();     //å¼€å§‹å†™å…¥GRAM
 
         for (j = 0; j < xlen; j++)
         {
-            LCD->LCD_RAM=color;     //ÉèÖÃ¹â±êÎ»ÖÃ
+            LCD->LCD_RAM=color;     //è®¾ç½®å…‰æ ‡ä½ç½®
         }
     }
 }
 
-//ÔÚÖ¸¶¨ÇøÓòÄÚÌî³äÖ¸¶¨ÑÕÉ«¿é
-//(sx,sy),(ex,ey):Ìî³ä¾ØĞÎ¶Ô½Ç×ø±ê,ÇøÓò´óĞ¡Îª:(ex-sx+1)*(ey-sy+1)
-//color:ÒªÌî³äµÄÑÕÉ«
+//åœ¨æŒ‡å®šåŒºåŸŸå†…å¡«å……æŒ‡å®šé¢œè‰²å—
+//(sx,sy),(ex,ey):å¡«å……çŸ©å½¢å¯¹è§’åæ ‡,åŒºåŸŸå¤§å°ä¸º:(ex-sx+1)*(ey-sy+1)
+//color:è¦å¡«å……çš„é¢œè‰²
 void LCD_Color_Fill(u16 sx, u16 sy, u16 ex, u16 ey, u16 *color)
 {
     u16 height, width;
     u16 i, j;
-    width = ex - sx + 1;            //µÃµ½Ìî³äµÄ¿í¶È
-    height = ey - sy + 1;           //¸ß¶È
+    width = ex - sx + 1;            //å¾—åˆ°å¡«å……çš„å®½åº¦
+    height = ey - sy + 1;           //é«˜åº¦
 
     for (i = 0; i < height; i++)
     {
-        LCD_SetCursor(sx, sy + i);  //ÉèÖÃ¹â±êÎ»ÖÃ
-        LCD_WriteRAM_Prepare();     //¿ªÊ¼Ğ´ÈëGRAM
+        LCD_SetCursor(sx, sy + i);  //è®¾ç½®å…‰æ ‡ä½ç½®
+        LCD_WriteRAM_Prepare();     //å¼€å§‹å†™å…¥GRAM
 
         for (j = 0; j < width; j++)
         {
-            LCD->LCD_RAM=color[i * width + j];  //Ğ´ÈëÊı¾İ
+            LCD->LCD_RAM=color[i * width + j];  //å†™å…¥æ•°æ®
         }
     }
 }
 
-//»­Ïß
-//x1,y1:Æğµã×ø±ê
-//x2,y2:ÖÕµã×ø±ê
+//ç”»çº¿
+//x1,y1:èµ·ç‚¹åæ ‡
+//x2,y2:ç»ˆç‚¹åæ ‡
 void LCD_DrawLine(u16 x1, u16 y1, u16 x2, u16 y2)
 {
     u16 t;
     int xerr = 0, yerr = 0, delta_x, delta_y, distance;
     int incx, incy, uRow, uCol;
-    delta_x = x2 - x1;              //¼ÆËã×ø±êÔöÁ¿
+    delta_x = x2 - x1;              //è®¡ç®—åæ ‡å¢é‡
     delta_y = y2 - y1;
     uRow = x1;
     uCol = y1;
 
-    if (delta_x > 0)incx = 1;       //ÉèÖÃµ¥²½·½Ïò
-    else if (delta_x == 0)incx = 0; //´¹Ö±Ïß
+    if (delta_x > 0)incx = 1;       //è®¾ç½®å•æ­¥æ–¹å‘
+    else if (delta_x == 0)incx = 0; //å‚ç›´çº¿
     else
     {
         incx = -1;
@@ -2168,19 +2169,19 @@ void LCD_DrawLine(u16 x1, u16 y1, u16 x2, u16 y2)
     }
 
     if (delta_y > 0)incy = 1;
-    else if (delta_y == 0)incy = 0; //Ë®Æ½Ïß
+    else if (delta_y == 0)incy = 0; //æ°´å¹³çº¿
     else
     {
         incy = -1;
         delta_y = -delta_y;
     }
 
-    if ( delta_x > delta_y)distance = delta_x; //Ñ¡È¡»ù±¾ÔöÁ¿×ø±êÖá
+    if ( delta_x > delta_y)distance = delta_x; //é€‰å–åŸºæœ¬å¢é‡åæ ‡è½´
     else distance = delta_y;
 
-    for (t = 0; t <= distance + 1; t++ )    //»­ÏßÊä³ö
+    for (t = 0; t <= distance + 1; t++ )    //ç”»çº¿è¾“å‡º
     {
-        LCD_DrawPoint(uRow, uCol); //»­µã
+        LCD_DrawPoint(uRow, uCol); //ç”»ç‚¹
         xerr += delta_x ;
         yerr += delta_y ;
 
@@ -2198,8 +2199,8 @@ void LCD_DrawLine(u16 x1, u16 y1, u16 x2, u16 y2)
     }
 }
 
-//»­¾ØĞÎ
-//(x1,y1),(x2,y2):¾ØĞÎµÄ¶Ô½Ç×ø±ê
+//ç”»çŸ©å½¢
+//(x1,y1),(x2,y2):çŸ©å½¢çš„å¯¹è§’åæ ‡
 void LCD_DrawRectangle(u16 x1, u16 y1, u16 x2, u16 y2)
 {
     LCD_DrawLine(x1, y1, x2, y1);
@@ -2208,16 +2209,16 @@ void LCD_DrawRectangle(u16 x1, u16 y1, u16 x2, u16 y2)
     LCD_DrawLine(x2, y1, x2, y2);
 }
 
-//ÔÚÖ¸¶¨Î»ÖÃ»­Ò»¸öÖ¸¶¨´óĞ¡µÄÔ²
-//(x,y):ÖĞĞÄµã
-//r    :°ë¾¶
+//åœ¨æŒ‡å®šä½ç½®ç”»ä¸€ä¸ªæŒ‡å®šå¤§å°çš„åœ†
+//(x,y):ä¸­å¿ƒç‚¹
+//r    :åŠå¾„
 void LCD_Draw_Circle(u16 x0, u16 y0, u8 r)
 {
     int a, b;
     int di;
     a = 0;
     b = r;
-    di = 3 - (r << 1);       //ÅĞ¶ÏÏÂ¸öµãÎ»ÖÃµÄ±êÖ¾
+    di = 3 - (r << 1);       //åˆ¤æ–­ä¸‹ä¸ªç‚¹ä½ç½®çš„æ ‡å¿—
 
     while (a <= b)
     {
@@ -2231,7 +2232,7 @@ void LCD_Draw_Circle(u16 x0, u16 y0, u8 r)
         LCD_DrawPoint(x0 - b, y0 - a);        //7
         a++;
 
-        //Ê¹ÓÃBresenhamËã·¨»­Ô²
+        //ä½¿ç”¨Bresenhamç®—æ³•ç”»åœ†
         if (di < 0)di += 4 * a + 6;
         else
         {
@@ -2241,24 +2242,24 @@ void LCD_Draw_Circle(u16 x0, u16 y0, u8 r)
     }
 }
 
-//ÔÚÖ¸¶¨Î»ÖÃÏÔÊ¾Ò»¸ö×Ö·û
-//x,y:ÆğÊ¼×ø±ê
-//num:ÒªÏÔÊ¾µÄ×Ö·û:" "--->"~"
-//size:×ÖÌå´óĞ¡ 12/16/24
-//mode:µş¼Ó·½Ê½(1)»¹ÊÇ·Çµş¼Ó·½Ê½(0)
+//åœ¨æŒ‡å®šä½ç½®æ˜¾ç¤ºä¸€ä¸ªå­—ç¬¦
+//x,y:èµ·å§‹åæ ‡
+//num:è¦æ˜¾ç¤ºçš„å­—ç¬¦:" "--->"~"
+//size:å­—ä½“å¤§å° 12/16/24
+//mode:å åŠ æ–¹å¼(1)è¿˜æ˜¯éå åŠ æ–¹å¼(0)
 void LCD_ShowChar(u16 x, u16 y, u8 num, u8 size, u8 mode)
 {
     u8 temp, t1, t;
     u16 y0 = y;
-    u8 csize = (size / 8 + ((size % 8) ? 1 : 0)) * (size / 2);  //µÃµ½×ÖÌåÒ»¸ö×Ö·û¶ÔÓ¦µãÕó¼¯ËùÕ¼µÄ×Ö½ÚÊı
-    num = num - ' ';    //µÃµ½Æ«ÒÆºóµÄÖµ£¨ASCII×Ö¿âÊÇ´Ó¿Õ¸ñ¿ªÊ¼È¡Ä££¬ËùÒÔ-' '¾ÍÊÇ¶ÔÓ¦×Ö·ûµÄ×Ö¿â£©
+    u8 csize = (size / 8 + ((size % 8) ? 1 : 0)) * (size / 2);  //å¾—åˆ°å­—ä½“ä¸€ä¸ªå­—ç¬¦å¯¹åº”ç‚¹é˜µé›†æ‰€å çš„å­—èŠ‚æ•°
+    num = num - ' ';    //å¾—åˆ°åç§»åçš„å€¼ï¼ˆASCIIå­—åº“æ˜¯ä»ç©ºæ ¼å¼€å§‹å–æ¨¡ï¼Œæ‰€ä»¥-' 'å°±æ˜¯å¯¹åº”å­—ç¬¦çš„å­—åº“ï¼‰
 
     for (t = 0; t < csize; t++)
     {
-        if (size == 12)temp = asc2_1206[num][t];        //µ÷ÓÃ1206×ÖÌå
-        else if (size == 16)temp = asc2_1608[num][t];   //µ÷ÓÃ1608×ÖÌå
-        else if (size == 24)temp = asc2_2412[num][t];   //µ÷ÓÃ2412×ÖÌå
-        else return;                                    //Ã»ÓĞµÄ×Ö¿â
+        if (size == 12)temp = asc2_1206[num][t];        //è°ƒç”¨1206å­—ä½“
+        else if (size == 16)temp = asc2_1608[num][t];   //è°ƒç”¨1608å­—ä½“
+        else if (size == 24)temp = asc2_2412[num][t];   //è°ƒç”¨2412å­—ä½“
+        else return;                                    //æ²¡æœ‰çš„å­—åº“
 
         for (t1 = 0; t1 < 8; t1++)
         {
@@ -2268,14 +2269,14 @@ void LCD_ShowChar(u16 x, u16 y, u8 num, u8 size, u8 mode)
             temp <<= 1;
             y++;
 
-            if (y >= lcddev.height)return;      //³¬ÇøÓòÁË
+            if (y >= lcddev.height)return;      //è¶…åŒºåŸŸäº†
 
             if ((y - y0) == size)
             {
                 y = y0;
                 x++;
 
-                if (x >= lcddev.width)return;   //³¬ÇøÓòÁË
+                if (x >= lcddev.width)return;   //è¶…åŒºåŸŸäº†
 
                 break;
             }
@@ -2284,8 +2285,8 @@ void LCD_ShowChar(u16 x, u16 y, u8 num, u8 size, u8 mode)
 }
 
 
-//m^nº¯Êı
-//·µ»ØÖµ:m^n´Î·½.
+//m^nå‡½æ•°
+//è¿”å›å€¼:m^næ¬¡æ–¹.
 u32 LCD_Pow(u8 m, u8 n)
 {
     u32 result = 1;
@@ -2295,12 +2296,12 @@ u32 LCD_Pow(u8 m, u8 n)
     return result;
 }
 
-//ÏÔÊ¾Êı×Ö,¸ßÎ»Îª0,Ôò²»ÏÔÊ¾
-//x,y :Æğµã×ø±ê
-//len :Êı×ÖµÄÎ»Êı
-//size:×ÖÌå´óĞ¡
-//color:ÑÕÉ«
-//num:ÊıÖµ(0~4294967295);
+//æ˜¾ç¤ºæ•°å­—,é«˜ä½ä¸º0,åˆ™ä¸æ˜¾ç¤º
+//x,y :èµ·ç‚¹åæ ‡
+//len :æ•°å­—çš„ä½æ•°
+//size:å­—ä½“å¤§å°
+//color:é¢œè‰²
+//num:æ•°å€¼(0~4294967295);
 void LCD_ShowNum(u16 x, u16 y, u32 num, u8 len, u8 size)
 {
     u8 t, temp;
@@ -2325,15 +2326,15 @@ void LCD_ShowNum(u16 x, u16 y, u32 num, u8 len, u8 size)
     }
 }
 
-//ÏÔÊ¾Êı×Ö,¸ßÎ»Îª0,»¹ÊÇÏÔÊ¾
-//x,y:Æğµã×ø±ê
-//num:ÊıÖµ(0~999999999);
-//len:³¤¶È(¼´ÒªÏÔÊ¾µÄÎ»Êı)
-//size:×ÖÌå´óĞ¡
+//æ˜¾ç¤ºæ•°å­—,é«˜ä½ä¸º0,è¿˜æ˜¯æ˜¾ç¤º
+//x,y:èµ·ç‚¹åæ ‡
+//num:æ•°å€¼(0~999999999);
+//len:é•¿åº¦(å³è¦æ˜¾ç¤ºçš„ä½æ•°)
+//size:å­—ä½“å¤§å°
 //mode:
-//[7]:0,²»Ìî³ä;1,Ìî³ä0.
-//[6:1]:±£Áô
-//[0]:0,·Çµş¼ÓÏÔÊ¾;1,µş¼ÓÏÔÊ¾.
+//[7]:0,ä¸å¡«å……;1,å¡«å……0.
+//[6:1]:ä¿ç•™
+//[0]:0,éå åŠ æ˜¾ç¤º;1,å åŠ æ˜¾ç¤º.
 void LCD_ShowxNum(u16 x, u16 y, u32 num, u8 len, u8 size, u8 mode)
 {
     u8 t, temp;
@@ -2360,18 +2361,18 @@ void LCD_ShowxNum(u16 x, u16 y, u32 num, u8 len, u8 size, u8 mode)
     }
 }
 
-//ÏÔÊ¾×Ö·û´®
-//x,y:Æğµã×ø±ê
-//width,height:ÇøÓò´óĞ¡
-//size:×ÖÌå´óĞ¡
-//*p:×Ö·û´®ÆğÊ¼µØÖ·
+//æ˜¾ç¤ºå­—ç¬¦ä¸²
+//x,y:èµ·ç‚¹åæ ‡
+//width,height:åŒºåŸŸå¤§å°
+//size:å­—ä½“å¤§å°
+//*p:å­—ç¬¦ä¸²èµ·å§‹åœ°å€
 void LCD_ShowString(u16 x, u16 y, u16 width, u16 height, u8 size, u8 *p)
 {
     u8 x0 = x;
     width += x;
     height += y;
 
-    while ((*p <= '~') && (*p >= ' '))   //ÅĞ¶ÏÊÇ²»ÊÇ·Ç·¨×Ö·û!
+    while ((*p <= '~') && (*p >= ' '))   //åˆ¤æ–­æ˜¯ä¸æ˜¯éæ³•å­—ç¬¦!
     {
         if (x >= width)
         {
@@ -2379,7 +2380,7 @@ void LCD_ShowString(u16 x, u16 y, u16 width, u16 height, u8 size, u8 *p)
             y += size;
         }
 
-        if (y >= height)break; //ÍË³ö
+        if (y >= height)break; //é€€å‡º
 
         LCD_ShowChar(x, y, *p, size, 0);
         x += size / 2;

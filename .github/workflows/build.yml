@@ -1,4 +1,4 @@
-name: Build ESP32-C3 Firmware
+name: Build STM32 & ESP32 Firmware
 
 on:
   push:
@@ -11,6 +11,44 @@ permissions:
   contents: write
 
 jobs:
+  build-stm32:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ARM GCC, CMake, and Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi cmake ninja-build
+
+      - name: Configure and build STM32 firmware
+        run: |
+          cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi-gcc.cmake -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          arm-none-eabi-size build/stm32_firmware.elf
+
+      - name: Package STM32 artifacts
+        run: |
+          mkdir -p dist-stm32
+          cp build/stm32_firmware.elf dist-stm32/
+          cp build/stm32_firmware.hex dist-stm32/
+          cp build/stm32_firmware.bin dist-stm32/
+          cp build/stm32_firmware.map dist-stm32/
+          (cd dist-stm32 && sha256sum stm32_firmware.* > SHA256SUMS_STM32.txt)
+          cat dist-stm32/SHA256SUMS_STM32.txt
+
+      - name: Upload STM32 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: stm32-firmware
+          path: |
+            dist-stm32/stm32_firmware.elf
+            dist-stm32/stm32_firmware.hex
+            dist-stm32/stm32_firmware.bin
+            dist-stm32/stm32_firmware.map
+            dist-stm32/SHA256SUMS_STM32.txt
+
   build-esp32:
     runs-on: ubuntu-latest
     steps:
@@ -36,29 +74,56 @@ jobs:
       - name: Build ESP32-C3 firmware
         run: pio run -d esp32
 
-      - name: Package artifacts and SHA256SUMS
+      - name: Package ESP32 artifacts
         run: |
-          mkdir -p dist
-          cp esp32/.pio/build/esp32-c3-supermini/esp32_firmware.bin dist/
-          cp esp32/.pio/build/esp32-c3-supermini/esp32_factory_merged.bin dist/
-          (cd dist && sha256sum esp32_firmware.bin esp32_factory_merged.bin > SHA256SUMS.txt)
-          cat dist/SHA256SUMS.txt
+          mkdir -p dist-esp32
+          cp esp32/.pio/build/esp32-c3-supermini/esp32_firmware.bin dist-esp32/
+          cp esp32/.pio/build/esp32-c3-supermini/esp32_factory_merged.bin dist-esp32/
+          (cd dist-esp32 && sha256sum esp32_firmware.bin esp32_factory_merged.bin > SHA256SUMS_ESP32.txt)
+          cat dist-esp32/SHA256SUMS_ESP32.txt
 
-      - name: Upload build artifacts
+      - name: Upload ESP32 artifacts
         uses: actions/upload-artifact@v4
         with:
           name: esp32-c3-firmware
           path: |
-            dist/esp32_firmware.bin
-            dist/esp32_factory_merged.bin
-            dist/SHA256SUMS.txt
+            dist-esp32/esp32_firmware.bin
+            dist-esp32/esp32_factory_merged.bin
+            dist-esp32/SHA256SUMS_ESP32.txt
+
+  release:
+    needs: [build-stm32, build-esp32]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download STM32 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: stm32-firmware
+          path: release-dist
+
+      - name: Download ESP32 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: esp32-c3-firmware
+          path: release-dist
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          cd release-dist
+          rm -f SHA256SUMS_STM32.txt SHA256SUMS_ESP32.txt
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/esp32_firmware.bin
-            dist/esp32_factory_merged.bin
-            dist/SHA256SUMS.txt
+            release-dist/stm32_firmware.elf
+            release-dist/stm32_firmware.hex
+            release-dist/stm32_firmware.bin
+            release-dist/stm32_firmware.map
+            release-dist/esp32_firmware.bin
+            release-dist/esp32_factory_merged.bin
+            release-dist/SHA256SUMS.txt
           generate_release_notes: true
