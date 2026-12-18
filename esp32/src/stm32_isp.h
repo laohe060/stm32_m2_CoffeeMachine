@@ -9,10 +9,12 @@ struct IspResult {
     size_t bytesFlashed = 0;
 };
 
+using IspProgressCb = void (*)(int pct, const String& msg);
+
 // Strictly checks safety interlock before flashing:
 // BREW == 0 && P < 0.5 Bar && RPM == 0
 bool stm32IspCheckSafety(const TelemetryFrame& tf, String& errOut);
 
 // Downloads firmware .bin from url to LittleFS and flashes STM32 via AN3155 (115200 8E1).
 // Caller must pause normal UART1 telemetry polling around this call.
-IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf);
+IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf, IspProgressCb progressCb = nullptr);

@@ -265,7 +265,7 @@ bool stm32IspCheckSafety(const TelemetryFrame& tf, String& errOut) {
     return true;
 }
 
-IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf) {
+IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf, IspProgressCb progressCb) {
     IspResult res;
     String err;
     if (!stm32IspCheckSafety(tf, err)) {
@@ -273,6 +273,7 @@ IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf) {
         return res;
     }
 
+    if (progressCb) progressCb(0, "Downloading...");
     size_t fwSize = 0;
     if (!downloadFirmware(url, fwSize, err)) {
         res.message = err;
@@ -311,6 +312,7 @@ IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf) {
         return res;
     }
 
+    if (progressCb) progressCb(5, "Erasing STM32...");
     if (!ispMassErase(useExtErase)) {
         f.close();
         exitBootloaderToNormal();
@@ -321,8 +323,10 @@ IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf) {
     uint8_t writeBuf[256];
     uint8_t readBuf[256];
     uint32_t offset = 0;
+    int lastReportedPct = 5;
 
     while (offset < fwSize) {
+        yield();
         size_t chunk = fwSize - offset;
         if (chunk > 256) chunk = 256;
 
@@ -357,6 +361,11 @@ IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf) {
         }
 
         offset += chunk;
+        int pct = 10 + static_cast<int>((offset * 90ULL) / fwSize);
+        if (pct >= lastReportedPct + 10 || offset >= fwSize) {
+            lastReportedPct = pct;
+            if (progressCb) progressCb(pct, "Writing & verifying");
+        }
     }
 
     f.close();

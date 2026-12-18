@@ -10,6 +10,7 @@
 #include <WebSocketsServer.h>
 #include <WiFi.h>
 #include <esp_ota_ops.h>
+#include <esp_wifi.h>
 
 #include "config.h"
 #include "stm32_isp.h"
@@ -25,6 +26,8 @@ String cfgSsid;
 String cfgPass;
 String cfgNasUp;
 String cfgNasVer;
+String cfgTxPwr = "8.5";
+wifi_power_t g_txPowerEnum = WIFI_POWER_8_5dBm;
 
 TelemetryFrame g_tf;
 bool g_simEnabled = false;
@@ -83,15 +86,18 @@ bool uploadShotFile(const String& path) {
     }
     File f = LittleFS.open(path, FILE_READ);
     if (!f) return false;
-    String payload = f.readString();
-    f.close();
+    size_t fsize = f.size();
 
     HTTPClient http;
-    http.setTimeout(8000);
-    if (!http.begin(cfgNasUp)) return false;
+    http.setTimeout(1500);
+    if (!http.begin(cfgNasUp)) {
+        f.close();
+        return false;
+    }
     http.addHeader("Content-Type", "text/csv");
-    int code = http.POST(payload);
+    int code = http.sendRequest("POST", &f, fsize);
     http.end();
+    f.close();
 
     if (code >= 200 && code < 300) {
         LittleFS.remove(path);
@@ -103,6 +109,7 @@ bool uploadShotFile(const String& path) {
 }
 
 void retryPendingShots() {
+    if (g_tf.isBrewing != 0 || g_shotRecording) return;
     if (WiFi.status() != WL_CONNECTED || cfgNasUp.length() == 0) return;
     File root = LittleFS.open("/");
     if (!root || !root.isDirectory()) return;
@@ -112,7 +119,7 @@ void retryPendingShots() {
         String name = String(file.name());
         if (!name.startsWith("/")) name = "/" + name;
         file.close();
-        if (name.startsWith("/shot_") && name.endsWith(".csv")) {
+        if (name != "/shot_active.csv" && name.startsWith("/shot_") && name.endsWith(".csv")) {
             uploadShotFile(name);
             break;  // Upload one per cycle to avoid blocking 20Hz loop
         }
@@ -261,7 +268,6 @@ void stepSimulator() {
 
     g_tf = sim;
     broadcastTelemetry(g_tf);
-    handleShotRecording(g_tf);
 }
 
 void checkNasOta() {
@@ -269,7 +275,7 @@ void checkNasOta() {
     if (g_tf.isBrewing != 0) return;
 
     HTTPClient http;
-    http.setTimeout(5000);
+    http.setTimeout(1500);
     if (!http.begin(cfgNasVer)) return;
     int code = http.GET();
     if (code != HTTP_CODE_OK) {
@@ -298,21 +304,42 @@ void checkNasOta() {
     }
 }
 
+wifi_power_t parseTxPower(const String& s, String& normalized) {
+    String v = s;
+    v.trim();
+    if (v == "11" || v == "11.0") { normalized = "11"; return WIFI_POWER_11dBm; }
+    if (v == "13" || v == "13.0") { normalized = "13"; return WIFI_POWER_13dBm; }
+    if (v == "15" || v == "15.0") { normalized = "15"; return WIFI_POWER_15dBm; }
+    if (v == "17" || v == "17.0") { normalized = "17"; return WIFI_POWER_17dBm; }
+    if (v == "19.5") { normalized = "19.5"; return WIFI_POWER_19_5dBm; }
+    normalized = "8.5";
+    return WIFI_POWER_8_5dBm;
+}
+
+void applyWifiRfSettings() {
+    WiFi.setSleep(false);
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    WiFi.setTxPower(g_txPowerEnum);
+}
+
 void setupWiFi() {
     prefs.begin("espresso", true);
     cfgSsid   = prefs.getString("ssid", "");
     cfgPass   = prefs.getString("pass", "");
     cfgNasUp  = prefs.getString("nas_up", "");
     cfgNasVer = prefs.getString("nas_ver", "");
+    cfgTxPwr  = prefs.getString("txpwr", "8.5");
     prefs.end();
+
+    g_txPowerEnum = parseTxPower(cfgTxPwr, cfgTxPwr);
 
     if (cfgSsid.length() > 0) {
         WiFi.mode(WIFI_STA);
-        WiFi.setSleep(false);
         WiFi.setAutoReconnect(true);
         WiFi.begin(cfgSsid.c_str(), cfgPass.c_str());
-        WiFi.setTxPower(WIFI_POWER_8_5dBm);
-        Serial.printf("[WIFI] Connecting to %s (8.5 dBm, sleep=OFF)...\n", cfgSsid.c_str());
+        applyWifiRfSettings();
+        Serial.printf("[WIFI] Connecting to %s (%s dBm, sleep=OFF)...\n",
+                      cfgSsid.c_str(), cfgTxPwr.c_str());
 
         uint32_t start = millis();
         while (WiFi.status() != WL_CONNECTED && millis() - start < WIFI_CONNECT_TIMEOUT_MS) {
@@ -322,21 +349,58 @@ void setupWiFi() {
 
     if (WiFi.status() == WL_CONNECTED) {
         g_wifiConnectedAtMs = millis();
-        Serial.printf("[WIFI] Connected! IP: %s\n", WiFi.localIP().toString().c_str());
+        applyWifiRfSettings();
+        Serial.printf("[WIFI] Connected! IP: %s | RSSI: %d dBm | TX: %s dBm\n",
+                      WiFi.localIP().toString().c_str(), WiFi.RSSI(), cfgTxPwr.c_str());
     } else {
         WiFi.mode(WIFI_AP_STA);
-        WiFi.setSleep(false);
         WiFi.softAP(AP_FALLBACK_SSID, AP_FALLBACK_PASS);
-        WiFi.setTxPower(WIFI_POWER_8_5dBm);
+        applyWifiRfSettings();
         g_apActive = true;
-        Serial.printf("[WIFI] Fallback AP started: %s / %s (IP: %s, 8.5 dBm)\n",
-                      AP_FALLBACK_SSID, AP_FALLBACK_PASS, WiFi.softAPIP().toString().c_str());
+        Serial.printf("[WIFI] Fallback AP started: %s / %s (IP: %s, %s dBm)\n",
+                      AP_FALLBACK_SSID, AP_FALLBACK_PASS,
+                      WiFi.softAPIP().toString().c_str(), cfgTxPwr.c_str());
     }
 }
 
 void setupWebAndOta() {
     server.on("/", HTTP_GET, []() {
+        server.sendHeader("Connection", "close");
         server.send_P(200, "text/html", WEB_UI_HTML);
+    });
+
+    server.on("/favicon.ico", HTTP_GET, []() {
+        server.sendHeader("Connection", "close");
+        server.send(204);
+    });
+
+    server.on("/api/status", HTTP_GET, []() {
+        JsonDocument doc;
+        doc["fw"]     = FW_VERSION;
+        doc["ip"]     = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+        doc["rssi"]   = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
+        doc["txpwr"]  = cfgTxPwr;
+        doc["sim"]    = g_simEnabled ? 1 : 0;
+        doc["nas_up"] = cfgNasUp;
+        doc["nas_ver"]= cfgNasVer;
+        String out;
+        serializeJson(doc, out);
+        server.sendHeader("Connection", "close");
+        server.send(200, "application/json", out);
+    });
+
+    server.on("/api/txpwr", HTTP_ANY, []() {
+        if (server.hasArg("val")) {
+            g_txPowerEnum = parseTxPower(server.arg("val"), cfgTxPwr);
+            prefs.begin("espresso", false);
+            prefs.putString("txpwr", cfgTxPwr);
+            prefs.end();
+            applyWifiRfSettings();
+        }
+        String msg = "TX power set to " + cfgTxPwr + " dBm";
+        broadcastInfo(msg);
+        server.sendHeader("Connection", "close");
+        server.send(200, "text/plain", msg);
     });
 
     server.on("/api/sim", HTTP_GET, []() {
@@ -346,6 +410,7 @@ void setupWebAndOta() {
         }
         String msg = String("Simulator ") + (g_simEnabled ? "ON" : "OFF");
         broadcastInfo(msg);
+        server.sendHeader("Connection", "close");
         server.send(200, "text/plain", msg);
     });
 
@@ -357,7 +422,12 @@ void setupWebAndOta() {
         }
         if (server.hasArg("nas_up")) prefs.putString("nas_up", server.arg("nas_up"));
         if (server.hasArg("nas_ver")) prefs.putString("nas_ver", server.arg("nas_ver"));
+        if (server.hasArg("txpwr")) {
+            g_txPowerEnum = parseTxPower(server.arg("txpwr"), cfgTxPwr);
+            prefs.putString("txpwr", cfgTxPwr);
+        }
         prefs.end();
+        server.sendHeader("Connection", "close");
         server.send(200, "text/plain", "Saved to NVS. Rebooting...");
         delay(500);
         ESP.restart();
@@ -373,24 +443,31 @@ void setupWebAndOta() {
             f = root.openNextFile();
         }
         if (list.length() == 0) list = "(empty)";
+        server.sendHeader("Connection", "close");
         server.send(200, "text/plain", list);
     });
 
     server.on("/api/stm32_flash", HTTP_POST, []() {
         if (g_tf.isBrewing != 0) {
+            server.sendHeader("Connection", "close");
             server.send(409, "text/plain", "Rejected: brewing in progress");
             return;
         }
         String url = server.arg("url");
         if (url.length() == 0) {
+            server.sendHeader("Connection", "close");
             server.send(400, "text/plain", "Missing url");
             return;
         }
         g_uartPaused = true;
         broadcastInfo("Flashing STM32 from " + url);
-        IspResult res = stm32IspFlashFromUrl(url, g_tf);
+        IspResult res = stm32IspFlashFromUrl(url, g_tf, [](int pct, const String& msg) {
+            broadcastInfo("STM32 Flash " + String(pct) + "%: " + msg);
+            wsServer.loop();
+        });
         g_uartPaused = false;
         broadcastInfo(res.message);
+        server.sendHeader("Connection", "close");
         server.send(res.ok ? 200 : 500, "text/plain", res.message);
     });
 
@@ -429,6 +506,7 @@ void printCliHelp() {
     Serial.println("  pins              - Show hardware pin mapping");
     Serial.println("  wifi <ssid> <pw>  - Save Wi-Fi credentials to NVS and reboot");
     Serial.println("  nas <up> [ver]    - Save NAS upload URL and optional version JSON URL");
+    Serial.println("  txpwr <dBm>       - Set WiFi TX power (8.5|11|13|15|17|19.5)");
     Serial.println("  sim on|off        - Toggle built-in 20 Hz telemetry simulator");
     Serial.println("  shots             - List LittleFS recorded/pending shot files");
     Serial.println("  reboot            - Restart ESP32-C3");
@@ -441,10 +519,11 @@ void processCliLine(String line) {
     if (line == "help") {
         printCliHelp();
     } else if (line == "status") {
-        Serial.printf("FW: %s | WiFi: %s | RSSI: %d dBm | IP: %s | AP: %s | Sim: %s\n",
+        Serial.printf("FW: %s | WiFi: %s | RSSI: %d dBm | TX: %s dBm | IP: %s | AP: %s | Sim: %s\n",
                       FW_VERSION,
                       WiFi.status() == WL_CONNECTED ? "CONNECTED" : "DISCONNECTED",
                       WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
+                      cfgTxPwr.c_str(),
                       WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : WiFi.softAPIP().toString().c_str(),
                       g_apActive ? AP_FALLBACK_SSID : "OFF",
                       g_simEnabled ? "ON" : "OFF");
@@ -487,6 +566,14 @@ void processCliLine(String line) {
         cfgNasUp = up;
         if (ver.length() > 0) cfgNasVer = ver;
         Serial.printf("Saved NAS URLs: up=%s ver=%s\n", cfgNasUp.c_str(), cfgNasVer.c_str());
+    } else if (line.startsWith("txpwr ")) {
+        String val = line.substring(6);
+        g_txPowerEnum = parseTxPower(val, cfgTxPwr);
+        prefs.begin("espresso", false);
+        prefs.putString("txpwr", cfgTxPwr);
+        prefs.end();
+        applyWifiRfSettings();
+        Serial.printf("WiFi TX power set to %s dBm (saved to NVS)\n", cfgTxPwr.c_str());
     } else if (line == "sim on") {
         g_simEnabled = true;
         g_simStartMs = millis();
@@ -585,15 +672,33 @@ void loop() {
             char c = static_cast<char>(Serial1.read());
             if (c == '\n') {
                 g_uart1Line.trim();
-                TelemetryFrame parsed;
-                if (parseTelemetryLine(g_uart1Line, parsed)) {
-                    g_tf = parsed;
-                    broadcastTelemetry(g_tf);
-                    handleShotRecording(g_tf);
+                if (g_uart1Line.length() > 0) {
+                    TelemetryFrame parsed;
+                    if (parseTelemetryLine(g_uart1Line, parsed)) {
+                        g_tf = parsed;
+                        broadcastTelemetry(g_tf);
+                        handleShotRecording(g_tf);
+                    } else {
+                        Serial.printf("[STM32] %s\n", g_uart1Line.c_str());
+                        broadcastInfo("STM32: " + g_uart1Line);
+                    }
                 }
                 g_uart1Line = "";
             } else if (c != '\r' && g_uart1Line.length() < 160) {
                 g_uart1Line += c;
+            }
+        }
+
+        // Stale telemetry timeout (3s): clear active state if STM32 powered off
+        if (g_tf.lastRxMs > 0 && (millis() - g_tf.lastRxMs > 3000) &&
+            (g_tf.isBrewing != 0 || g_tf.press != 0.0f || g_tf.rpm != 0.0f)) {
+            g_tf.isBrewing = 0;
+            g_tf.press = 0.0f;
+            g_tf.rpm = 0.0f;
+            g_tf.targetRpm = 0.0f;
+            g_tf.volt = 0.0f;
+            if (g_shotRecording) {
+                handleShotRecording(g_tf);
             }
         }
     }
