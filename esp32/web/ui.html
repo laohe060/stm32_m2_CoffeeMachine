@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Espresso-C3 Console (NAS)</title>
+<style>
+  :root{--bg:#111318;--card:#1b1f27;--fg:#e6edf3;--muted:#8b949e;--acc:#f0883e;--p:#58a6ff;--f:#3fb950;--v:#d2a8ff;--r:#f85149;--line:#30363d;}
+  *{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}
+  html,body{background:var(--bg);color:var(--fg);min-height:100%;}
+  body{padding:12px;width:100%;}
+  header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;}
+  h1{font-size:1.15rem;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+  .badges{display:flex;flex-wrap:wrap;align-items:center;gap:6px;}
+  .badge{padding:4px 10px;border-radius:12px;font-size:.78rem;background:#2d333b;color:var(--muted);font-variant-numeric:tabular-nums;}
+  .badge.ok{background:#1b4721;color:#56d364;}
+  .badge.warn{background:#4c2d12;color:var(--acc);}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:10px;}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;}
+  .lbl{font-size:.75rem;color:var(--muted);}
+  .val{font-size:1.35rem;font-weight:700;margin-top:2px;font-variant-numeric:tabular-nums;}
+  canvas{width:100%;background:#0d1117;border:1px solid var(--line);border-radius:8px;display:block;}
+  #chart{height:clamp(240px,44vh,500px);}
+  #profileChart{height:clamp(190px,28vh,300px);margin-top:8px;}
+  .row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;align-items:center;}
+  button,a.btn{background:#238636;color:#fff;border:none;border-radius:8px;padding:9px 14px;min-height:44px;font-size:.9rem;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;touch-action:manipulation;}
+  button:disabled{opacity:.5;cursor:not-allowed;}
+  button.sec,a.btn.sec{background:#30363d;}
+  button.warn,a.btn.warn{background:#9e6a03;}
+  button.blue,a.btn.blue{background:#1f6feb;}
+  button.danger{background:#da3633;}
+  button.sm{min-height:36px;padding:6px 10px;font-size:.82rem;}
+  input,select{background:#0d1117;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-height:44px;font-size:.9rem;}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:10px;}
+  .panel h2{font-size:.95rem;margin-bottom:8px;color:var(--acc);display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+  details.panel summary{font-size:.95rem;font-weight:600;color:var(--acc);cursor:pointer;list-style:none;padding:4px 0;touch-action:manipulation;}
+  .urlbox{background:#0d1117;border:1px solid var(--line);border-radius:8px;padding:10px;font-family:monospace;font-size:.85rem;color:#58a6ff;word-break:break-all;flex:1;min-width:240px;}
+  .hint{font-size:.78rem;color:var(--muted);margin-top:4px;line-height:1.45;}
+  pre{background:#0d1117;border:1px solid var(--line);border-radius:6px;padding:8px;font-size:.78rem;max-height:160px;overflow:auto;color:#8b949e;margin-top:8px;white-space:pre-wrap;word-break:break-all;}
+  .tbl-wrap{overflow-x:auto;margin-top:8px;}
+  table{width:100%;border-collapse:collapse;min-width:680px;}
+  th,td{border-bottom:1px solid var(--line);padding:6px;text-align:left;font-size:.84rem;}
+  th{color:var(--muted);font-weight:600;}
+  td input,td select{min-height:36px;padding:5px 7px;width:100%;font-size:.85rem;}
+</style>
+</head>
+<body>
+<header>
+  <h1>Espresso-C3 实时控制台 <span class="badge ok">NAS 托管版</span></h1>
+  <div class="badges">
+    <span id="hzState" class="badge">0.0 Hz</span>
+    <span id="rfState" class="badge">RF --</span>
+    <span id="wsState" class="badge">WS 未连接</span>
+    <span id="brewState" class="badge">待机</span>
+    <span id="simState" class="badge">仿真关</span>
+    <button id="btnFs" class="sec" onclick="toggleFullscreen()">全屏</button>
+  </div>
+</header>
+
+<div class="grid">
+  <div class="card"><div class="lbl">水压 (Bar)</div><div class="val" style="color:var(--p)" id="vP">0.00</div></div>
+  <div class="card"><div class="lbl">目标流速 (ml/s)</div><div class="val" style="color:var(--f)" id="vF">0.00</div></div>
+  <div class="card"><div class="lbl">实际/目标转速</div><div class="val" id="vR">0 / 0</div></div>
+  <div class="card"><div class="lbl">DAC 电压 (V)</div><div class="val" style="color:var(--v)" id="vV">0.00</div></div>
+  <div class="card"><div class="lbl">萃取时长 / 步骤</div><div class="val" id="vT">0.0s / S0</div></div>
+</div>
+
+<canvas id="chart"></canvas>
+
+<div class="row">
+  <button id="btnSim" onclick="toggleSim()">切换 20Hz 仿真</button>
+  <button class="sec" onclick="sendCmd('S')">查询 STM32 (S)</button>
+  <button class="sec" onclick="clearChart()">清空曲线</button>
+  <button class="sec" onclick="loadShots()">刷新录制列表</button>
+  <button class="sec" onclick="refreshStatus(true)">读取 RF 状态</button>
+</div>
+
+<div class="panel">
+  <h2>类 Decent 预设曲线编辑器 <span class="badge warn">Phase A 本地预览（暂不下发 STM32）</span></h2>
+  <div class="row">
+    <label for="profSel" class="lbl">预设:</label>
+    <select id="profSel" onchange="selectProfile()"></select>
+    <input id="profName" placeholder="预设名称" style="min-width:190px" oninput="updateProfileName()">
+    <button class="sm" onclick="addStep()">+ 添加步骤</button>
+    <button class="sm blue" onclick="saveProfiles()">保存到浏览器</button>
+    <button class="sm sec" onclick="exportProfiles()">导出 JSON</button>
+    <button class="sm sec" onclick="document.getElementById('impFile').click()">导入 JSON</button>
+    <input id="impFile" type="file" accept=".json,application/json" style="display:none" onchange="importProfiles(event)">
+    <button class="sm sec" onclick="resetProfiles()">恢复默认</button>
+  </div>
+  <canvas id="profileChart"></canvas>
+  <div class="tbl-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th style="width:44px">#</th>
+          <th style="width:120px">步骤名 (≤9字)</th>
+          <th style="width:95px">起始流速 (ml/s)</th>
+          <th style="width:95px">结束流速 (ml/s)</th>
+          <th style="width:95px">时长 (s)</th>
+          <th style="width:110px">退出条件</th>
+          <th style="width:95px">阈值 (Bar)</th>
+          <th style="width:68px">操作</th>
+        </tr>
+      </thead>
+      <tbody id="stepBody"></tbody>
+    </table>
+  </div>
+  <div class="hint">
+    对齐 STM32 <code>Step_t</code>（最多 3 套预设 × 5 步）。注意：在 STM32 升级支持 <code>R,</code>/<code>L,</code> 指令前，严禁直接下发未识别字符（会触发 STM32 停机）。
+  </div>
+  <div class="row">
+    <button class="sm sec" onclick="copyProfileCmds()">复制 Phase B 预览指令串</button>
+    <span class="hint" id="profSummary">总时长: 0.0 s</span>
+  </div>
+  <pre id="profCmds"></pre>
+</div>
+
+<div class="panel">
+  <h2>快捷入口（ESP32 &amp; NAS 固件）</h2>
+  <div class="row">
+    <a id="lnkUpdate" class="btn warn" href="http://192.168.6.108/update" target="_blank" rel="noopener">ESP32 OTA 升级 (/update)</a>
+    <a id="lnkEspHome" class="btn sec" href="http://192.168.6.108/" target="_blank" rel="noopener">ESP32 内置网页</a>
+    <a id="lnkNasFw" class="btn blue" href="http://192.168.6.242:8090/" target="_blank" rel="noopener">NAS 固件目录 (:8090)</a>
+    <a id="lnkCasa" class="btn sec" href="http://192.168.6.242/" target="_blank" rel="noopener">NAS 文件上传 (CasaOS)</a>
+    <button class="sec" onclick="copyText('\\\\192.168.6.242\\nasdata\\fw')">复制共享路径</button>
+  </div>
+  <div class="hint">上传固件位置：CasaOS → 文件 → <b>mnt/nasdata/fw</b>（Windows 共享路径：<code>\\192.168.6.242\nasdata\fw</code>）</div>
+</div>
+
+<div class="panel">
+  <h2>局域网固件路径生成器 &amp; STM32 无线烧录</h2>
+  <div class="row">
+    <input id="espHost" value="192.168.6.108" placeholder="ESP32 IP" style="width:150px" onchange="saveHosts()">
+    <input id="nasBase" value="http://192.168.6.242:8090" placeholder="NAS HTTP 地址" style="min-width:220px" onchange="saveHosts()">
+    <select id="fwPreset" onchange="applyPreset()">
+      <option value="stm32_firmware.bin">stm32_firmware.bin</option>
+      <option value="esp32_firmware.bin">esp32_firmware.bin</option>
+      <option value="esp32_factory_merged.bin">esp32_factory_merged.bin</option>
+      <option value="version.json">version.json</option>
+      <option value="">自定义文件名...</option>
+    </select>
+    <input id="fwFile" value="stm32_firmware.bin" placeholder="文件名" style="min-width:190px" oninput="updateGenUrl()">
+  </div>
+  <div class="row">
+    <div id="genUrl" class="urlbox">http://192.168.6.242:8090/stm32_firmware.bin</div>
+    <button class="sec" onclick="copyGenUrl()">复制路径</button>
+    <button class="blue" onclick="fillFlashUrl()">填入烧录框</button>
+    <a id="lnkTestDl" class="btn sec" href="http://192.168.6.242:8090/stm32_firmware.bin" target="_blank" rel="noopener">测试下载</a>
+  </div>
+  <div class="row">
+    <input id="stmUrl" value="http://192.168.6.242:8090/stm32_firmware.bin" placeholder="STM32 .bin HTTP URL" style="flex:1;min-width:240px">
+    <button id="btnFlash" class="danger" onclick="flashStm32()">烧录 STM32</button>
+  </div>
+  <pre id="log">Ready.</pre>
+</div>
+
+<details class="panel">
+  <summary>Wi-Fi 射频功率 &amp; NAS 配置 (点击展开)</summary>
+  <div class="row">
+    <label for="txpwr" class="lbl">Wi-Fi 发射功率:</label>
+    <select id="txpwr">
+      <option value="8.5">8.5 dBm (默认)</option>
+      <option value="11">11 dBm</option>
+      <option value="13">13 dBm</option>
+      <option value="15">15 dBm</option>
+      <option value="17">17 dBm</option>
+      <option value="19.5">19.5 dBm (最大)</option>
+    </select>
+    <button class="sec" onclick="applyTxPwr()">立即应用功率</button>
+  </div>
+  <div class="row">
+    <input id="ssid" placeholder="Wi-Fi SSID">
+    <input id="pass" type="password" placeholder="Wi-Fi 密码">
+    <input id="nasUp" placeholder="NAS 上传 URL (http://...)" style="min-width:220px">
+    <input id="nasVer" placeholder="NAS 版本 JSON URL" style="min-width:220px">
+    <button onclick="saveCfg()">保存并重启 ESP32</button>
+  </div>
+</details>
+
+<script>
+const MAX_PTS = 300;
+const pts = [];
+let ws = null;
+let simOn = false;
+
+// Decoupled rAF rendering state
+let chartDirty = true;
+let domDirty = false;
+let latestFrame = null;
+let lastDomTs = 0;
+let wsFrameCount = 0;
+let lastHzTs = performance.now();
+const gridCanvas = document.createElement('canvas');
+const isSameOrigin = () => {
+  try { return location.origin === espBase(); } catch(e) { return false; }
+};
+
+// Default profiles matching STM32 USER/main.c Init_Recipe_Database()
+const DEFAULT_PROFILES = [
+  {
+    name: '01: SLAYER (LIGHT)',
+    steps: [
+      { name: 'FILL',  startFlow: 4.0, endFlow: 3.0, durationMs: 4000,  exitType: 1, exitThreshold: 3.0 },
+      { name: 'BLOOM', startFlow: 1.0, endFlow: 1.0, durationMs: 8000,  exitType: 0, exitThreshold: 0.0 },
+      { name: 'RAMP',  startFlow: 1.0, endFlow: 2.5, durationMs: 3000,  exitType: 0, exitThreshold: 0.0 },
+      { name: 'BREW',  startFlow: 2.5, endFlow: 2.0, durationMs: 25000, exitType: 0, exitThreshold: 0.0 }
+    ]
+  },
+  {
+    name: '02: TRADITIONAL',
+    steps: [
+      { name: 'PREWET',  startFlow: 2.0, endFlow: 2.0, durationMs: 5000,  exitType: 1, exitThreshold: 4.0 },
+      { name: 'BREW',    startFlow: 2.5, endFlow: 2.5, durationMs: 18000, exitType: 0, exitThreshold: 0.0 },
+      { name: 'DECLINE', startFlow: 2.5, endFlow: 1.0, durationMs: 6000,  exitType: 0, exitThreshold: 0.0 }
+    ]
+  },
+  {
+    name: '03: TURBO SHOT',
+    steps: [
+      { name: 'FILL',     startFlow: 3.5, endFlow: 3.5, durationMs: 4000,  exitType: 1, exitThreshold: 6.0 },
+      { name: 'FAST_EXT', startFlow: 3.5, endFlow: 3.5, durationMs: 15000, exitType: 0, exitThreshold: 0.0 }
+    ]
+  }
+];
+let profiles = loadProfilesData();
+let activeProfIdx = 0;
+
+function espBase(){ return 'http://' + (document.getElementById('espHost').value.trim() || '192.168.6.108'); }
+function nasBaseVal(){ return (document.getElementById('nasBase').value.trim() || 'http://192.168.6.242:8090').replace(/\/+$/,''); }
+
+function log(msg){
+  const el = document.getElementById('log');
+  el.textContent = `[${new Date().toLocaleTimeString()}] ${msg}\n` + el.textContent.slice(0, 3000);
+}
+
+function copyText(txt){
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(()=>log('已复制: ' + txt)).catch(()=>fallbackCopy(txt));
+  } else {
+    fallbackCopy(txt);
+  }
+}
+function fallbackCopy(txt){
+  const ta = document.createElement('textarea');
+  ta.value = txt; document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); log('已复制: ' + txt); } catch(e){ log('复制失败，请手动复制: ' + txt); }
+  document.body.removeChild(ta);
+}
+
+function saveHosts(){
+  localStorage.setItem('espHost', document.getElementById('espHost').value.trim());
+  localStorage.setItem('nasBase', document.getElementById('nasBase').value.trim());
+  updateLinks();
+  updateGenUrl();
+  if (ws) { try { ws.close(); } catch(e){} }
+}
+function loadHosts(){
+  const eh = localStorage.getItem('espHost');
+  const nb = localStorage.getItem('nasBase');
+  if (eh) document.getElementById('espHost').value = eh;
+  if (nb) document.getElementById('nasBase').value = nb;
+  updateLinks();
+  updateGenUrl();
+}
+function updateLinks(){
+  const eb = espBase();
+  const nb = nasBaseVal();
+  document.getElementById('lnkUpdate').href = eb + '/update';
+  document.getElementById('lnkEspHome').href = eb + '/';
+  document.getElementById('lnkNasFw').href = nb + '/';
+  try {
+    const u = new URL(nb);
+    document.getElementById('lnkCasa').href = `${u.protocol}//${u.hostname}/`;
+  } catch(e){}
+}
+function applyPreset(){
+  const p = document.getElementById('fwPreset').value;
+  if (p) document.getElementById('fwFile').value = p;
+  updateGenUrl();
+}
+function updateGenUrl(){
+  const fn = document.getElementById('fwFile').value.trim().replace(/^\/+/,'');
+  const full = nasBaseVal() + '/' + fn;
+  document.getElementById('genUrl').textContent = full;
+  document.getElementById('lnkTestDl').href = full;
+}
+function copyGenUrl(){ copyText(document.getElementById('genUrl').textContent); }
+function fillFlashUrl(){
+  const full = document.getElementById('genUrl').textContent;
+  document.getElementById('stmUrl').value = full;
+  log('已填入烧录框: ' + full);
+}
+
+// Offscreen static grid cache for zero-cost per-frame grid rendering
+function rebuildGridCache(){
+  const c = document.getElementById('chart');
+  const w = c.width, h = c.height;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  gridCanvas.width = w;
+  gridCanvas.height = h;
+  const ctx = gridCanvas.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+
+  const padL = 36 * dpr, padV = 12 * dpr;
+  ctx.strokeStyle = '#21262d';
+  ctx.lineWidth = Math.max(1, dpr);
+  ctx.fillStyle = '#8b949e';
+  ctx.font = `${Math.round(11 * dpr)}px monospace`;
+  for (let bar = 0; bar <= 12; bar += 3) {
+    const y = h - (bar / 12) * (h - padV * 2) - padV;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w, y); ctx.stroke();
+    ctx.fillText(bar + 'B', 4 * dpr, y + 4 * dpr);
+  }
+}
+
+function resizeCanvas(){
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const c = document.getElementById('chart');
+  const rect = c.getBoundingClientRect();
+  c.width = Math.max(300, Math.round(rect.width * dpr));
+  c.height = Math.max(200, Math.round(rect.height * dpr));
+  rebuildGridCache();
+  chartDirty = true;
+
+  const pc = document.getElementById('profileChart');
+  const prect = pc.getBoundingClientRect();
+  pc.width = Math.max(300, Math.round(prect.width * dpr));
+  pc.height = Math.max(160, Math.round(prect.height * dpr));
+  drawProfileChart();
+}
+
+function toggleFullscreen(){
+  const el = document.documentElement;
+  if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+    if (el.requestFullscreen) el.requestFullscreen();
+    else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+  } else {
+    if (document.exitFullscreen) document.exitFullscreen();
+    else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+  }
+}
+document.addEventListener('fullscreenchange', () => {
+  document.getElementById('btnFs').textContent = document.fullscreenElement ? '退出全屏' : '全屏';
+  setTimeout(resizeCanvas, 120);
+});
+
+function refreshStatus(manual){
+  if (!manual && !isSameOrigin()) return;
+  fetch(espBase() + '/api/status').then(r=>r.json()).then(s=>{
+    document.getElementById('rfState').textContent = `${s.rssi}dBm / ${s.txpwr}dBm`;
+    const sel = document.getElementById('txpwr');
+    if (sel && s.txpwr) sel.value = s.txpwr;
+    if (manual) log(`RF 状态: RSSI=${s.rssi}dBm, TX=${s.txpwr}dBm`);
+  }).catch(()=>{
+    if (manual) log('跨域读取受限，请在 ESP32 开启 CORS 或访问 ' + espBase() + '/api/status');
+  });
+}
+
+function connectWS(){
+  const host = document.getElementById('espHost').value.trim() || '192.168.6.108';
+  ws = new WebSocket(`ws://${host}:81/`);
+  ws.onopen = () => {
+    document.getElementById('wsState').textContent = 'WS 已连接';
+    document.getElementById('wsState').className = 'badge ok';
+  };
+  ws.onclose = () => {
+    document.getElementById('wsState').textContent = 'WS 断开';
+    document.getElementById('wsState').className = 'badge';
+    setTimeout(connectWS, 1500);
+  };
+  ws.onmessage = (ev) => {
+    try {
+      const d = JSON.parse(ev.data);
+      if (d.type === 'info') { log(d.msg); return; }
+      if (typeof d.sim !== 'undefined') {
+        const nextSim = !!d.sim;
+        if (nextSim !== simOn) {
+          simOn = nextSim;
+          const ss = document.getElementById('simState');
+          ss.textContent = simOn ? '仿真开 (20Hz)' : '仿真关';
+          ss.className = simOn ? 'badge warn' : 'badge';
+        }
+      }
+      if (typeof d.p === 'undefined') return;
+      wsFrameCount++;
+      pts.push(d);
+      if (pts.length > MAX_PTS) pts.shift();
+      latestFrame = d;
+      domDirty = true;
+      chartDirty = true;
+    } catch(e){}
+  };
+}
+
+function drawChart(){
+  const c = document.getElementById('chart');
+  const ctx = c.getContext('2d');
+  const w = c.width, h = c.height;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(gridCanvas, 0, 0);
+  if (pts.length < 2) return;
+
+  const padL = 36 * dpr, padV = 12 * dpr;
+  const plotW = w - padL - 8 * dpr;
+  const plotH = h - padV * 2;
+  const stepX = plotW / (MAX_PTS - 1);
+
+  const plot = (fn, color) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2 * dpr;
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const x = padL + i * stepX;
+      const y = h - fn(pts[i]) * plotH - padV;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  };
+  plot(d => Math.min(1, Math.max(0, d.p / 12)), '#58a6ff');
+  plot(d => Math.min(1, Math.max(0, d.f / 6)),  '#3fb950');
+  plot(d => Math.min(1, Math.max(0, d.v / 5)),  '#d2a8ff');
+}
+
+function renderLoop(now){
+  if (chartDirty) {
+    drawChart();
+    chartDirty = false;
+  }
+  if (domDirty && latestFrame && now - lastDomTs >= 100) {
+    const d = latestFrame;
+    document.getElementById('vP').textContent = d.p.toFixed(2);
+    document.getElementById('vF').textContent = d.f.toFixed(2);
+    document.getElementById('vR').textContent = `${Math.round(d.rpm)} / ${Math.round(d.trpm)}`;
+    document.getElementById('vV').textContent = d.v.toFixed(2);
+    document.getElementById('vT').textContent = `${(d.t/1000).toFixed(1)}s / S${d.s}`;
+    const bs = document.getElementById('brewState');
+    bs.textContent = d.b ? '萃取中' : '待机';
+    bs.className = d.b ? 'badge ok' : 'badge';
+    domDirty = false;
+    lastDomTs = now;
+  }
+  if (now - lastHzTs >= 1000) {
+    const hz = (wsFrameCount * 1000) / (now - lastHzTs);
+    document.getElementById('hzState').textContent = `${hz.toFixed(1)} Hz`;
+    wsFrameCount = 0;
+    lastHzTs = now;
+  }
+  requestAnimationFrame(renderLoop);
+}
+
+// ============================================================================
+// Decent-style Profile Curve Editor (Phase A: local preview + JSON import/export)
+// ============================================================================
+function loadProfilesData(){
+  try {
+    const raw = localStorage.getItem('espressoProfilesV1');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length === 3) return parsed;
+    }
+  } catch(e){}
+  return JSON.parse(JSON.stringify(DEFAULT_PROFILES));
+}
+
+function saveProfiles(){
+  localStorage.setItem('espressoProfilesV1', JSON.stringify(profiles));
+  log('已保存 3 套预设曲线至浏览器 localStorage');
+}
+
+function resetProfiles(){
+  profiles = JSON.parse(JSON.stringify(DEFAULT_PROFILES));
+  localStorage.removeItem('espressoProfilesV1');
+  renderProfileSelector();
+  renderStepTable();
+  drawProfileChart();
+  updateProfileCmds();
+  log('已恢复 STM32 默认 3 套预设');
+}
+
+function exportProfiles(){
+  const blob = new Blob([JSON.stringify(profiles, null, 2)], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'espresso_profiles.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function importProfiles(ev){
+  const f = ev.target.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(reader.result);
+      if (!Array.isArray(parsed) || parsed.length < 1) throw new Error('格式需为数组');
+      profiles = parsed.slice(0, 3).map((p, i) => ({
+        name: String(p.name || `Profile ${i+1}`).slice(0, 19),
+        steps: (p.steps || []).slice(0, 5).map(s => ({
+          name: String(s.name || 'STEP').slice(0, 9),
+          startFlow: Math.min(6, Math.max(0, Number(s.startFlow) || 0)),
+          endFlow: Math.min(6, Math.max(0, Number(s.endFlow) || 0)),
+          durationMs: Math.min(60000, Math.max(0, Math.round(Number(s.durationMs) || 0))),
+          exitType: Number(s.exitType) === 1 ? 1 : 0,
+          exitThreshold: Math.min(9, Math.max(0, Number(s.exitThreshold) || 0))
+        }))
+      }));
+      while (profiles.length < 3) profiles.push(JSON.parse(JSON.stringify(DEFAULT_PROFILES[profiles.length])));
+      saveProfiles();
+      renderProfileSelector();
+      renderStepTable();
+      drawProfileChart();
+      updateProfileCmds();
+      log('已导入预设 JSON');
+    } catch(e){
+      log('导入失败: ' + e.message);
+    }
+    ev.target.value = '';
+  };
+  reader.readAsText(f);
+}
+
+function renderProfileSelector(){
+  const sel = document.getElementById('profSel');
+  sel.innerHTML = '';
+  profiles.forEach((p, idx) => {
+    const opt = document.createElement('option');
+    opt.value = idx;
+    opt.textContent = p.name;
+    sel.appendChild(opt);
+  });
+  sel.value = activeProfIdx;
+  document.getElementById('profName').value = profiles[activeProfIdx].name;
+}
+
+function selectProfile(){
+  activeProfIdx = Number(document.getElementById('profSel').value) || 0;
+  document.getElementById('profName').value = profiles[activeProfIdx].name;
+  renderStepTable();
+  drawProfileChart();
+  updateProfileCmds();
+}
+
+function updateProfileName(){
+  const val = document.getElementById('profName').value.slice(0, 19);
+  profiles[activeProfIdx].name = val;
+  document.getElementById('profSel').options[activeProfIdx].textContent = val;
+}
+
+function renderStepTable(){
+  const tbody = document.getElementById('stepBody');
+  const steps = profiles[activeProfIdx].steps;
+  tbody.innerHTML = '';
+  steps.forEach((s, i) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${i+1}</td>
+      <td><input value="${s.name}" maxlength="9" oninput="editStep(${i},'name',this.value)"></td>
+      <td><input type="number" step="0.1" min="0" max="6" value="${s.startFlow}" oninput="editStep(${i},'startFlow',this.value)"></td>
+      <td><input type="number" step="0.1" min="0" max="6" value="${s.endFlow}" oninput="editStep(${i},'endFlow',this.value)"></td>
+      <td><input type="number" step="0.5" min="0" max="60" value="${(s.durationMs/1000).toFixed(1)}" oninput="editStep(${i},'durationSec',this.value)"></td>
+      <td>
+        <select onchange="editStep(${i},'exitType',this.value)">
+          <option value="0" ${s.exitType===0?'selected':''}>TIME</option>
+          <option value="1" ${s.exitType===1?'selected':''}>PRESS &gt;</option>
+        </select>
+      </td>
+      <td><input type="number" step="0.1" min="0" max="9" value="${s.exitThreshold}" ${s.exitType===0?'disabled':''} oninput="editStep(${i},'exitThreshold',this.value)"></td>
+      <td><button class="sm danger" onclick="delStep(${i})" ${steps.length<=1?'disabled':''}>删</button></td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+function editStep(idx, key, val){
+  const s = profiles[activeProfIdx].steps[idx];
+  if (!s) return;
+  if (key === 'name') s.name = String(val).slice(0, 9);
+  else if (key === 'startFlow') s.startFlow = Math.min(6, Math.max(0, parseFloat(val) || 0));
+  else if (key === 'endFlow') s.endFlow = Math.min(6, Math.max(0, parseFloat(val) || 0));
+  else if (key === 'durationSec') s.durationMs = Math.min(60000, Math.max(0, Math.round((parseFloat(val) || 0) * 1000)));
+  else if (key === 'exitType') { s.exitType = Number(val) === 1 ? 1 : 0; renderStepTable(); }
+  else if (key === 'exitThreshold') s.exitThreshold = Math.min(9, Math.max(0, parseFloat(val) || 0));
+  drawProfileChart();
+  updateProfileCmds();
+}
+
+function addStep(){
+  const steps = profiles[activeProfIdx].steps;
+  if (steps.length >= 5) { log('STM32 每套预设最多支持 5 步'); return; }
+  steps.push({ name: 'STEP' + (steps.length + 1), startFlow: 2.0, endFlow: 2.0, durationMs: 5000, exitType: 0, exitThreshold: 0.0 });
+  renderStepTable();
+  drawProfileChart();
+  updateProfileCmds();
+}
+
+function delStep(idx){
+  const steps = profiles[activeProfIdx].steps;
+  if (steps.length <= 1) return;
+  steps.splice(idx, 1);
+  renderStepTable();
+  drawProfileChart();
+  updateProfileCmds();
+}
+
+function drawProfileChart(){
+  const c = document.getElementById('profileChart');
+  const ctx = c.getContext('2d');
+  const w = c.width, h = c.height;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  ctx.clearRect(0, 0, w, h);
+
+  const steps = profiles[activeProfIdx].steps;
+  const totalMs = Math.max(1000, steps.reduce((a, s) => a + Math.max(500, s.durationMs), 0));
+  const padL = 40 * dpr, padR = 14 * dpr, padT = 22 * dpr, padB = 24 * dpr;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const maxFlow = 6.0;
+
+  // Grid (0..6 ml/s)
+  ctx.strokeStyle = '#21262d';
+  ctx.lineWidth = Math.max(1, dpr);
+  ctx.fillStyle = '#8b949e';
+  ctx.font = `${Math.round(11 * dpr)}px monospace`;
+  for (let fl = 0; fl <= 6; fl += 1.5) {
+    const y = padT + plotH - (fl / maxFlow) * plotH;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.fillText(fl.toFixed(1), 4 * dpr, y + 4 * dpr);
+  }
+
+  // Step bands & flow polyline
+  let tCursor = 0;
+  const bandColors = ['rgba(88,166,255,0.08)', 'rgba(63,185,80,0.08)'];
+  ctx.beginPath();
+  steps.forEach((s, i) => {
+    const dur = Math.max(500, s.durationMs);
+    const x1 = padL + (tCursor / totalMs) * plotW;
+    const x2 = padL + ((tCursor + dur) / totalMs) * plotW;
+    const y1 = padT + plotH - (Math.min(maxFlow, s.startFlow) / maxFlow) * plotH;
+    const y2 = padT + plotH - (Math.min(maxFlow, s.endFlow) / maxFlow) * plotH;
+
+    ctx.fillStyle = bandColors[i % 2];
+    ctx.fillRect(x1, padT, x2 - x1, plotH);
+
+    // Step label
+    ctx.fillStyle = '#e6edf3';
+    ctx.font = `${Math.round(11 * dpr)}px sans-serif`;
+    const label = s.exitType === 1 ? `${s.name} (>${s.exitThreshold}B)` : s.name;
+    ctx.fillText(label, x1 + 4 * dpr, padT - 6 * dpr);
+
+    // Time label
+    ctx.fillStyle = '#8b949e';
+    ctx.font = `${Math.round(10 * dpr)}px monospace`;
+    ctx.fillText(`${(tCursor/1000).toFixed(0)}s`, x1, h - 6 * dpr);
+
+    tCursor += dur;
+  });
+  ctx.fillText(`${(totalMs/1000).toFixed(0)}s`, w - padR - 22 * dpr, h - 6 * dpr);
+
+  // Flow target curve
+  tCursor = 0;
+  ctx.strokeStyle = '#3fb950';
+  ctx.lineWidth = 3 * dpr;
+  ctx.beginPath();
+  steps.forEach((s, i) => {
+    const dur = Math.max(500, s.durationMs);
+    const x1 = padL + (tCursor / totalMs) * plotW;
+    const x2 = padL + ((tCursor + dur) / totalMs) * plotW;
+    const y1 = padT + plotH - (Math.min(maxFlow, s.startFlow) / maxFlow) * plotH;
+    const y2 = padT + plotH - (Math.min(maxFlow, s.endFlow) / maxFlow) * plotH;
+    if (i === 0) ctx.moveTo(x1, y1); else ctx.lineTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    tCursor += dur;
+  });
+  ctx.stroke();
+
+  // Endpoints
+  tCursor = 0;
+  steps.forEach((s) => {
+    const dur = Math.max(500, s.durationMs);
+    const x1 = padL + (tCursor / totalMs) * plotW;
+    const x2 = padL + ((tCursor + dur) / totalMs) * plotW;
+    const y1 = padT + plotH - (Math.min(maxFlow, s.startFlow) / maxFlow) * plotH;
+    const y2 = padT + plotH - (Math.min(maxFlow, s.endFlow) / maxFlow) * plotH;
+    ctx.fillStyle = s.exitType === 1 ? '#f0883e' : '#3fb950';
+    ctx.beginPath(); ctx.arc(x1, y1, 3.5 * dpr, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x2, y2, 3.5 * dpr, 0, Math.PI * 2); ctx.fill();
+    tCursor += dur;
+  });
+}
+
+function buildProfileCmds(){
+  const p = profiles[activeProfIdx];
+  const lines = p.steps.map((s, i) =>
+    `R,${activeProfIdx},${i},${s.startFlow.toFixed(1)},${s.endFlow.toFixed(1)},${s.durationMs},${s.exitType},${s.exitThreshold.toFixed(1)}`
+  );
+  lines.push(`L,${activeProfIdx},${p.steps.length}`);
+  return lines.join('\n');
+}
+
+function updateProfileCmds(){
+  const steps = profiles[activeProfIdx].steps;
+  const totalSec = steps.reduce((a, s) => a + s.durationMs, 0) / 1000;
+  document.getElementById('profSummary').textContent = `总时长: ${totalSec.toFixed(1)} s (${steps.length} 步)`;
+  document.getElementById('profCmds').textContent = buildProfileCmds();
+}
+
+function copyProfileCmds(){ copyText(buildProfileCmds()); }
+
+// ============================================================================
+// Controls
+// ============================================================================
+function clearChart(){ pts.length = 0; chartDirty = true; }
+function toggleSim(){
+  fetch(`${espBase()}/api/sim?on=${simOn?0:1}`, {mode:'no-cors'})
+    .then(()=>log('已发送仿真切换指令')).catch(e=>log('指令失败: '+e));
+}
+function sendCmd(c){
+  if (ws && ws.readyState === 1) { ws.send(JSON.stringify({cmd:c})); log('已发送串口指令: ' + c); }
+  else { log('WS 未连接，无法发送指令'); }
+}
+function loadShots(){
+  fetch(espBase() + '/api/shots').then(r=>r.text()).then(t=>log('Shots:\n'+t))
+    .catch(()=>log('跨域读取受限，请直接打开 ' + espBase() + '/api/shots 或等待开启 CORS'));
+}
+function applyTxPwr(){
+  const val = document.getElementById('txpwr').value;
+  fetch(`${espBase()}/api/txpwr?val=${encodeURIComponent(val)}`, {mode:'no-cors'})
+    .then(()=>log('已发送功率切换: ' + val + ' dBm')).catch(e=>log('失败: '+e));
+}
+function saveCfg(){
+  const p = new URLSearchParams({
+    ssid: document.getElementById('ssid').value,
+    pass: document.getElementById('pass').value,
+    nas_up: document.getElementById('nasUp').value,
+    nas_ver: document.getElementById('nasVer').value,
+    txpwr: document.getElementById('txpwr').value
+  });
+  fetch(espBase() + '/api/config', {method:'POST', mode:'no-cors', body:p})
+    .then(()=>log('已发送 NVS 配置保存指令，ESP32 将重启')).catch(e=>log('失败: '+e));
+}
+function flashStm32(){
+  const u = document.getElementById('stmUrl').value.trim();
+  if(!u){ log('请输入 STM32 .bin URL'); return; }
+  const btn = document.getElementById('btnFlash');
+  btn.disabled = true;
+  btn.textContent = '烧录中...';
+  fetch(espBase() + '/api/stm32_flash', {method:'POST', mode:'no-cors', body:new URLSearchParams({url:u})})
+    .then(()=>log('已触发烧录，请在本页日志观察 WebSocket 进度...'))
+    .catch(e=>log('Flash error: ' + e))
+    .finally(()=>{ setTimeout(()=>{ btn.disabled = false; btn.textContent = '烧录 STM32'; }, 3000); });
+}
+
+loadHosts();
+renderProfileSelector();
+renderStepTable();
+updateProfileCmds();
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+refreshStatus(false);
+requestAnimationFrame(renderLoop);
+connectWS();
+</script>
+</body>
+</html>
