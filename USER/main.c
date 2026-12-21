@@ -892,11 +892,11 @@ void Hardware_Init(void) {
     DAC_Init(DAC_Channel_1,&D); DAC_Cmd(DAC_Channel_1,ENABLE);
     DAC_SetChannel1Data(DAC_Align_12b_R, 0);
     
-    T.TIM_Period=0xFFFF; T.TIM_Prescaler=71; T.TIM_ClockDivision=TIM_CKD_DIV1; T.TIM_CounterMode=TIM_CounterMode_Up; TIM_TimeBaseInit(TIM3,&T);
+    T.TIM_Period=0xFFFF; T.TIM_Prescaler=71; T.TIM_ClockDivision=TIM_CKD_DIV4; T.TIM_CounterMode=TIM_CounterMode_Up; TIM_TimeBaseInit(TIM3,&T);
     I.TIM_Channel=TIM_Channel_1; I.TIM_ICPolarity=TIM_ICPolarity_Falling; I.TIM_ICSelection=TIM_ICSelection_DirectTI;
-    I.TIM_ICPrescaler=TIM_ICPSC_DIV1; I.TIM_ICFilter=0x08; TIM_ICInit(TIM3,&I);
+    I.TIM_ICPrescaler=TIM_ICPSC_DIV1; I.TIM_ICFilter=0x0F; TIM_ICInit(TIM3,&I);
     
-    N.NVIC_IRQChannel=TIM3_IRQn; N.NVIC_IRQChannelPreemptionPriority=1; N.NVIC_IRQChannelSubPriority=1; N.NVIC_IRQChannelCmd=ENABLE; NVIC_Init(&N);
+    N.NVIC_IRQChannel=TIM3_IRQn; N.NVIC_IRQChannelPreemptionPriority=2; N.NVIC_IRQChannelSubPriority=0; N.NVIC_IRQChannelCmd=ENABLE; NVIC_Init(&N);
     TIM_ITConfig(TIM3,TIM_IT_CC1|TIM_IT_Update,ENABLE); TIM_Cmd(TIM3,ENABLE);
 
     TIM4_TimeBase.TIM_Period = 1000 - 1; 
@@ -916,11 +916,21 @@ void Hardware_Init(void) {
 }
 
 void TIM3_IRQHandler(void) {
+    static u16 last_valid_ccr = 0;
+    u16 ccr;
+    u16 delta;
+
     if(TIM_GetITStatus(TIM3, TIM_IT_CC1) != RESET) {
-        g_Capture_Val = TIM_GetCapture1(TIM3); TIM_SetCounter(TIM3, 0); 
-        g_LastRawCap = g_Capture_Val;
+        ccr = TIM_GetCapture1(TIM3);
+        delta = (u16)(ccr - last_valid_ccr);
+        g_LastRawCap = delta;
         g_CapIrqCnt++;
-        if(g_Capture_Val > 5000) g_Capture_Flag = 1; TIM_ClearITPendingBit(TIM3, TIM_IT_CC1);
+        if(delta > 5000) {
+            g_Capture_Val = delta;
+            g_Capture_Flag = 1;
+            last_valid_ccr = ccr;
+        }
+        TIM_ClearITPendingBit(TIM3, TIM_IT_CC1);
     }
     if(TIM_GetITStatus(TIM3, TIM_IT_Update) != RESET) { 
         g_Capture_Val = 0; 
