@@ -165,6 +165,8 @@ float g_PressIntegral = 0.0f;
 
 /* 测速与滤波 */
 volatile u16 g_Capture_Val = 0; 
+volatile u16 g_LastRawCap = 0;
+volatile u32 g_CapIrqCnt = 0;
 volatile u8  g_Capture_Flag = 0;
 float g_InstantRPM = 0.0f;
 float g_PressBuffer[PRESS_BUF_SIZE];
@@ -229,7 +231,7 @@ int main(void)
     Draw_UI_Static();
     Draw_Recipe_Info(); 
 
-    printf("[VER_V47_TACH_FAULT_PROTECT] Ready.\n");
+    printf("[VER_V47_TACH_FAULT_PROTECT] Ready. DAC_CR=0x%08lX\n", (unsigned long)DAC->CR);
 
     while(1)
     {
@@ -684,10 +686,11 @@ void Parse_Serial_Command(void) {
             g_ForceTachTicks = (u16)(secs * 50u);   /* 20ms/tick */
             printf("TACH FAULT INJECT %us\n", secs);
         } else if (cmd == 's' || cmd == 'S') {
-            printf("ST:VER=V47 P=%.1fBar HB=%.0f/%d HEAT=%d OVP=%d HP=%d TACHF=%u INJ=%u TRIP=%d BREW=%d\n",
+            printf("ST:VER=V47 P=%.1fBar HB=%.0f/%d HEAT=%d OVP=%d HP=%d TACHF=%u INJ=%u TRIP=%d BREW=%d DAC_CR=0x%08lX CAP=%u CNT=%lu\n",
                    g_CurrentPress, g_HeatBucket, (int)HEAT_MAX_BUCKET,
                    g_ProtectHeat, g_ProtectOVP, g_ProtectHP,
-                   g_TachFaultTimer, g_ForceTachTicks, g_TripReason, g_IsBrewing);
+                   g_TachFaultTimer, g_ForceTachTicks, g_TripReason, g_IsBrewing,
+                   (unsigned long)DAC->CR, (unsigned int)g_LastRawCap, (unsigned long)g_CapIrqCnt);
         } else {
             g_IsBrewing = 0; 
             Set_DAC_Safe(0); 
@@ -862,6 +865,15 @@ void Hardware_Init(void) {
     NVIC_InitTypeDef NVIC_TIM4;
     NVIC_InitTypeDef N; 
 
+    memset(&G, 0, sizeof(G));
+    memset(&A, 0, sizeof(A));
+    memset(&D, 0, sizeof(D));
+    memset(&T, 0, sizeof(T));
+    memset(&I, 0, sizeof(I));
+    memset(&TIM4_TimeBase, 0, sizeof(TIM4_TimeBase));
+    memset(&NVIC_TIM4, 0, sizeof(NVIC_TIM4));
+    memset(&N, 0, sizeof(N));
+
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA|RCC_APB2Periph_GPIOB|RCC_APB2Periph_GPIOE|RCC_APB2Periph_ADC1|RCC_APB2Periph_AFIO,ENABLE);
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_DAC|RCC_APB1Periph_TIM3|RCC_APB1Periph_TIM4,ENABLE);
     
@@ -875,6 +887,7 @@ void Hardware_Init(void) {
     A.ADC_DataAlign=ADC_DataAlign_Right; A.ADC_NbrOfChannel=1; ADC_Init(ADC1,&A); ADC_Cmd(ADC1,ENABLE);
     ADC_ResetCalibration(ADC1); while(ADC_GetResetCalibrationStatus(ADC1)); ADC_StartCalibration(ADC1); while(ADC_GetCalibrationStatus(ADC1));
     
+    DAC_StructInit(&D);
     D.DAC_Trigger=DAC_Trigger_None; D.DAC_WaveGeneration=DAC_WaveGeneration_None; D.DAC_OutputBuffer=DAC_OutputBuffer_Enable;
     DAC_Init(DAC_Channel_1,&D); DAC_Cmd(DAC_Channel_1,ENABLE);
     DAC_SetChannel1Data(DAC_Align_12b_R, 0);
@@ -905,6 +918,8 @@ void Hardware_Init(void) {
 void TIM3_IRQHandler(void) {
     if(TIM_GetITStatus(TIM3, TIM_IT_CC1) != RESET) {
         g_Capture_Val = TIM_GetCapture1(TIM3); TIM_SetCounter(TIM3, 0); 
+        g_LastRawCap = g_Capture_Val;
+        g_CapIrqCnt++;
         if(g_Capture_Val > 5000) g_Capture_Flag = 1; TIM_ClearITPendingBit(TIM3, TIM_IT_CC1);
     }
     if(TIM_GetITStatus(TIM3, TIM_IT_Update) != RESET) { 
