@@ -50,8 +50,17 @@ String g_cliLine;
 int g_prevBrewing = 0;
 File g_shotFile;
 bool g_shotRecording = false;
+uint32_t g_shotMaxBrewMs = 0;
+float    g_shotMaxPress = 0.0f;
+uint32_t g_shotHpFrames = 0;
 uint32_t g_lastRetryUploadMs = 0;
 uint32_t g_lastNasOtaCheckMs = 0;
+
+// Extraction filter thresholds (discard flush/warm-up CSVs)
+constexpr uint32_t SHOT_MIN_DURATION_MS  = 10000;  // >= 10s
+constexpr float    SHOT_MIN_PEAK_PRESS   = 3.0f;   // >= 3.0 Bar peak
+constexpr float    SHOT_HP_THRESHOLD_BAR = 3.0f;   // sustained pressure threshold
+constexpr uint32_t SHOT_MIN_HP_FRAMES    = 10;     // >= 10 frames at >= 3.0 Bar
 
 void broadcastInfo(const String& msg) {
     JsonDocument doc;
@@ -89,7 +98,7 @@ bool uploadShotFile(const String& path) {
     size_t fsize = f.size();
 
     HTTPClient http;
-    http.setTimeout(1500);
+    http.setTimeout(3000);
     if (!http.begin(cfgNasUp)) {
         f.close();
         return false;
@@ -130,6 +139,9 @@ void retryPendingShots() {
 void handleShotRecording(const TelemetryFrame& tf) {
     if (g_prevBrewing == 0 && tf.isBrewing == 1) {
         g_shotFile = LittleFS.open("/shot_active.csv", FILE_WRITE);
+        g_shotMaxBrewMs = 0;
+        g_shotMaxPress = 0.0f;
+        g_shotHpFrames = 0;
         if (g_shotFile) {
             g_shotFile.println("t,p,f,rpm,trpm,v,b,s,e");
             g_shotRecording = true;
@@ -138,6 +150,10 @@ void handleShotRecording(const TelemetryFrame& tf) {
     }
 
     if (g_shotRecording && tf.isBrewing == 1 && g_shotFile) {
+        if (tf.brewMs > g_shotMaxBrewMs) g_shotMaxBrewMs = tf.brewMs;
+        if (tf.press > g_shotMaxPress) g_shotMaxPress = tf.press;
+        if (tf.press >= SHOT_HP_THRESHOLD_BAR) g_shotHpFrames++;
+
         g_shotFile.printf("%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%d,%d,%d\n",
                           static_cast<unsigned long>(tf.brewMs),
                           tf.press, tf.targetFlow, tf.rpm, tf.targetRpm,
@@ -147,10 +163,26 @@ void handleShotRecording(const TelemetryFrame& tf) {
     if (g_prevBrewing == 1 && tf.isBrewing == 0 && g_shotRecording) {
         if (g_shotFile) g_shotFile.close();
         g_shotRecording = false;
-        String archived = "/shot_" + String(millis()) + ".csv";
-        LittleFS.rename("/shot_active.csv", archived);
-        Serial.printf("[SHOT] Recording finished: %s\n", archived.c_str());
-        uploadShotFile(archived);
+
+        bool isExtraction = (g_shotMaxBrewMs >= SHOT_MIN_DURATION_MS &&
+                             g_shotMaxPress >= SHOT_MIN_PEAK_PRESS &&
+                             g_shotHpFrames >= SHOT_MIN_HP_FRAMES);
+        String summary = "dur=" + String(g_shotMaxBrewMs / 1000.0f, 1) +
+                         "s, maxP=" + String(g_shotMaxPress, 2) +
+                         "B, hpFrames=" + String(g_shotHpFrames);
+        if (isExtraction) {
+            String archived = "/shot_" + String(millis()) + ".csv";
+            LittleFS.rename("/shot_active.csv", archived);
+            String msg = "[SHOT] Accepted (" + summary + "): " + archived;
+            Serial.println(msg);
+            broadcastInfo(msg);
+            uploadShotFile(archived);
+        } else {
+            LittleFS.remove("/shot_active.csv");
+            String msg = "[SHOT] Discarded non-extraction (" + summary + ")";
+            Serial.println(msg);
+            broadcastInfo(msg);
+        }
     }
 
     g_prevBrewing = tf.isBrewing;
