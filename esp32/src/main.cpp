@@ -420,8 +420,8 @@ void setupWebAndOta() {
             prefs.putString("ssid", server.arg("ssid"));
             prefs.putString("pass", server.arg("pass"));
         }
-        if (server.hasArg("nas_up")) prefs.putString("nas_up", server.arg("nas_up"));
-        if (server.hasArg("nas_ver")) prefs.putString("nas_ver", server.arg("nas_ver"));
+        if (server.hasArg("nas_up") && server.arg("nas_up").length() > 0) prefs.putString("nas_up", server.arg("nas_up"));
+        if (server.hasArg("nas_ver") && server.arg("nas_ver").length() > 0) prefs.putString("nas_ver", server.arg("nas_ver"));
         if (server.hasArg("txpwr")) {
             g_txPowerEnum = parseTxPower(server.arg("txpwr"), cfgTxPwr);
             prefs.putString("txpwr", cfgTxPwr);
