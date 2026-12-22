@@ -9,6 +9,72 @@
 <meta name="theme-color" id="metaThemeColor" content="#141820">
 <link rel="manifest" href="manifest.json">
 <title>EspressoWrt · 双芯咖啡机控制台</title>
+  <div id="puckModal" class="modal-backdrop" onclick="if(event.target===this)closePuckModal()">
+    <div class="modal-card">
+      <div class="modal-hd">
+        <div>
+          <strong style="font-size:1.05rem;">粉饼物理体检 &amp; 萃后拨粉记录</strong>
+          <span id="paQualityBadge" class="badge ok" style="margin-left:8px;">25 Hz 完整</span>
+        </div>
+        <div class="row">
+          <button id="btnPaRecover" class="sm warn" style="display:none;" onclick="reconstructCurrentForAnalysis()">从 ESP32/NAS 无损重算</button>
+          <button class="sm" onclick="closePuckModal()">关闭</button>
+        </div>
+      </div>
+
+      <div class="row" style="justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+        <div class="row" style="gap:6px;">
+          <span style="font-size:.82rem;color:var(--muted);">烘焙度:</span>
+          <button class="tag-btn" data-roast="light" onclick="setAnalysisRoast('light')">浅烘</button>
+          <button class="tag-btn active" data-roast="medium" onclick="setAnalysisRoast('medium')">中烘</button>
+          <button class="tag-btn" data-roast="dark" onclick="setAnalysisRoast('dark')">深烘</button>
+        </div>
+        <div class="row" style="flex:1;min-width:240px;">
+          <span style="font-size:.8rem;color:var(--muted);white-space:nowrap;">有效关阀终点: <strong id="paValveLbl">0.0s</strong></span>
+          <input id="paValveSlider" type="range" min="1000" max="60000" step="100" style="flex:1;accent-color:var(--p);" oninput="onValveSliderChange(this.value)">
+        </div>
+      </div>
+
+      <div id="paGrid" class="pa-grid"></div>
+      <div id="paAdvice" class="pa-advice"></div>
+
+      <div style="border-top:1px solid var(--line);padding-top:10px;margin-top:10px;">
+        <div class="cfg-grid" style="margin-bottom:8px;">
+          <div class="field"><label for="svBean">豆名 / 烘期</label><input id="svBean" placeholder="例: 耶加雪菲 12/10"></div>
+          <div class="field"><label for="svGrind">研磨刻度</label><input id="svGrind" placeholder="例: 2.4"></div>
+          <div class="field"><label for="svDose">粉重 (g)</label><input id="svDose" type="number" step="0.1" value="18.0" oninput="refreshYieldPreview()"></div>
+          <div class="field"><label for="svYield">液重 (g)</label><input id="svYield" type="number" step="0.1" placeholder="萃后称重" oninput="refreshYieldPreview()"></div>
+        </div>
+        <div id="svRatioHint" style="font-size:.8rem;color:var(--muted);margin-bottom:8px;">粉液比: --</div>
+
+        <div style="margin-bottom:8px;">
+          <span style="font-size:.78rem;color:var(--muted);">无底手柄肉眼观察（可多选）:</span>
+          <div id="svVisualTags" class="tag-group">
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">顺滑无喷</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">轻微喷溅</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">明显通道</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">出液偏慢</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">出液过快</button>
+          </div>
+        </div>
+        <div style="margin-bottom:10px;">
+          <span style="font-size:.78rem;color:var(--muted);">口感反馈:</span>
+          <div id="svTasteTags" class="tag-group">
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">平衡满意</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">偏酸欠萃</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">偏苦过萃</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">水感单薄</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">杂味发涩</button>
+          </div>
+        </div>
+        <div class="row" style="justify-content:flex-end;">
+          <button class="sm" onclick="closePuckModal()">仅查看不保存</button>
+          <button class="sm ok" onclick="saveDialinEntry()">保存到对比台账</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
 <script>
   (function(){
     try {
@@ -265,6 +331,29 @@
   .conn-bar.ok{background:var(--ok,#3fb950);}
   .conn-bar.warn{background:var(--warn,#d29922);}
   .conn-bar.err{background:var(--err,#f85149);}
+
+  /* Replay Bar, History Tabs & Puck Analysis Modal */
+  .rebuild-banner{display:none;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;margin-bottom:12px;border-radius:8px;background:rgba(88,166,255,.12);border:1px solid rgba(88,166,255,.4);font-size:.86rem;}
+  .rebuild-banner.show{display:flex;}
+  .replay-bar{display:none;flex-direction:column;gap:8px;margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--card2);border:1px solid var(--p);}
+  .replay-bar.show{display:flex;}
+  .replay-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+  .replay-slider{flex:1;min-width:180px;accent-color:var(--p);cursor:pointer;}
+  .tab-pills{display:flex;gap:6px;flex-wrap:wrap;}
+  .modal-backdrop{display:none;position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.62);backdrop-filter:blur(3px);align-items:center;justify-content:center;padding:14px;}
+  .modal-backdrop.show{display:flex;}
+  .modal-card{width:min(780px,100%);max-height:92vh;overflow-y:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;box-shadow:0 16px 48px rgba(0,0,0,.45);}
+  .modal-hd{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:10px;border-bottom:1px solid var(--line);margin-bottom:12px;}
+  .pa-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin:10px 0;}
+  .pa-box{background:var(--card2);border:1px solid var(--line);border-radius:6px;padding:8px 10px;}
+  .pa-box .k{font-size:.72rem;color:var(--muted);}
+  .pa-box .v{font-size:.98rem;font-weight:700;margin-top:2px;font-variant-numeric:tabular-nums;}
+  .pa-advice{padding:10px 12px;border-radius:6px;background:rgba(63,185,80,.09);border:1px solid rgba(63,185,80,.35);font-size:.86rem;line-height:1.5;margin:10px 0;}
+  .pa-advice.warn{background:rgba(210,153,34,.11);border-color:rgba(210,153,34,.45);}
+  .pa-advice.err{background:rgba(248,81,73,.11);border-color:rgba(248,81,73,.45);}
+  .tag-group{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;}
+  .tag-btn{padding:5px 10px;font-size:.78rem;border-radius:999px;border:1px solid var(--line);background:var(--card2);color:var(--txt);cursor:pointer;min-height:auto;}
+  .tag-btn.active{background:var(--p);color:#fff;border-color:var(--p);}
   .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:10px;}
   .bits{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;text-align:center;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.8rem;}
   .bit{padding:10px 4px;border-radius:8px;border:1px solid var(--line);background:var(--card2);transition:all .2s ease;}
@@ -407,6 +496,13 @@
   <main>
     <!-- PAGE 1: DASHBOARD & COMBINED 60-120 FPS CHART -->
     <section id="page-dash" class="page active">
+      <div id="rebuildBanner" class="rebuild-banner">
+        <span id="rebuildBannerTxt">检测到断网期间新增萃取记录，可从 ESP32 恢复无损 25 Hz 曲线。</span>
+        <div class="row">
+          <button class="sm primary" onclick="acceptRebuildBanner()">立即重建并体检</button>
+          <button class="sm" onclick="dismissRebuildBanner()">忽略</button>
+        </div>
+      </div>
       <div class="kpis tabular">
         <div class="kpi">
           <div class="k"><svg class="ms-ico sm" style="color:var(--p)" viewBox="0 0 24 24"><path d="M12 14l4-4"/><circle cx="12" cy="14" r="1.5"/><path d="M4.5 18a9 9 0 1 1 15 0"/></svg>实时水压 (Bar)</div>
@@ -441,6 +537,8 @@
             <button id="btnShowRpm" class="sm toggle" onclick="toggleAux('rpm')">RPM</button>
             <button id="btnShowArb" class="sm toggle on" onclick="toggleAux('arb')">仲裁</button>
             <button id="btnSmooth" class="sm toggle on" onclick="toggleSmooth()">平滑插值: 开</button>
+            <button id="btnAutoSurvey" class="sm toggle on" onclick="toggleAutoSurvey()">萃后问卷: 开</button>
+            <button class="sm" onclick="openCurrentPuckAnalysis()">本杯体检</button>
             <button class="sm" onclick="clearTrace()">
               <svg class="ms-ico sm" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
               <span>清空</span>
@@ -450,6 +548,28 @@
         <div class="chart-wrap">
           <canvas id="mainChart"></canvas>
           <div id="chartTip"></div>
+        </div>
+        <div id="replayBar" class="replay-bar">
+          <div class="replay-row">
+            <span class="badge warn" id="replayBadge">回放模式</span>
+            <button id="btnReplayPlay" class="sm primary" onclick="toggleReplayPlay()">暂停</button>
+            <button class="sm" onclick="stepReplayFrame(-1)">-40ms</button>
+            <button class="sm" onclick="stepReplayFrame(1)">+40ms</button>
+            <button class="sm" onclick="seekReplayMs(0)">重播</button>
+            <select id="replaySpeed" onchange="setReplaySpeed(this.value)" style="min-height:32px;padding:2px 8px;">
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="2">2×</option>
+              <option value="4">4×</option>
+            </select>
+            <button id="btnReplayProg" class="sm toggle on" onclick="toggleReplayProgressive()">逐步绘制</button>
+            <button class="sm ok" onclick="openReplayPuckAnalysis()">体检分析</button>
+            <button class="sm danger" onclick="exitReplay(false)">返回 LIVE</button>
+          </div>
+          <div class="replay-row">
+            <span id="replayTimeLbl" class="tabular" style="font-size:.82rem;min-width:98px;">0.00 / 0.00s</span>
+            <input id="replaySlider" class="replay-slider" type="range" min="0" max="1000" step="10" value="0" oninput="onReplayScrub(this.value)">
+          </div>
         </div>
         <div class="row" style="margin-top:12px;">
           <button id="btnBrew" class="ok" onclick="sendCmd('B1')">
@@ -599,6 +719,46 @@
 
       <div class="card">
         <div class="card-hd">
+          <span>ESP32 历史曲线库（25 Hz 无损 · 支持视频级回放）</span>
+          <div class="row">
+            <span class="badge" id="histFsBadge">FS --</span>
+            <button class="sm primary" onclick="loadHistoryList(false)">刷新列表</button>
+          </div>
+        </div>
+        <div class="tab-pills" style="margin-bottom:10px;">
+          <button id="tabHistNorm" class="sm toggle on" onclick="switchHistTab('normal')">正常萃取 (0/10)</button>
+          <button id="tabHistOther" class="sm toggle" onclick="switchHistTab('other')">疑似盲碗 / 其他 (0/10)</button>
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr><th>#ID</th><th>时长 / 峰值</th><th>OPV 占比</th><th>状态 / 归因</th><th>操作</th></tr>
+            </thead>
+            <tbody id="histBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <span>本地拨粉对比台账（最近 20 杯）</span>
+          <div class="row">
+            <button class="sm" onclick="exportDialinLog()">导出 JSON</button>
+            <button class="sm warn" onclick="clearDialinLog()">清空台账</button>
+          </div>
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr><th>时间</th><th>豆名 / 烘焙</th><th>刻度 · 粉液比</th><th>t_build / OPV / R_peak</th><th>观察与口感</th><th>操作</th></tr>
+            </thead>
+            <tbody id="dialinBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
           <span>SOE 事件顺序记录</span>
           <div class="row">
             <button class="sm" onclick="sendCmd('Q')">
@@ -741,6 +901,72 @@
     </section>
   </main>
 </div>
+
+  <div id="puckModal" class="modal-backdrop" onclick="if(event.target===this)closePuckModal()">
+    <div class="modal-card">
+      <div class="modal-hd">
+        <div>
+          <strong style="font-size:1.05rem;">粉饼物理体检 &amp; 萃后拨粉记录</strong>
+          <span id="paQualityBadge" class="badge ok" style="margin-left:8px;">25 Hz 完整</span>
+        </div>
+        <div class="row">
+          <button id="btnPaRecover" class="sm warn" style="display:none;" onclick="reconstructCurrentForAnalysis()">从 ESP32/NAS 无损重算</button>
+          <button class="sm" onclick="closePuckModal()">关闭</button>
+        </div>
+      </div>
+
+      <div class="row" style="justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+        <div class="row" style="gap:6px;">
+          <span style="font-size:.82rem;color:var(--muted);">烘焙度:</span>
+          <button class="tag-btn" data-roast="light" onclick="setAnalysisRoast('light')">浅烘</button>
+          <button class="tag-btn active" data-roast="medium" onclick="setAnalysisRoast('medium')">中烘</button>
+          <button class="tag-btn" data-roast="dark" onclick="setAnalysisRoast('dark')">深烘</button>
+        </div>
+        <div class="row" style="flex:1;min-width:240px;">
+          <span style="font-size:.8rem;color:var(--muted);white-space:nowrap;">有效关阀终点: <strong id="paValveLbl">0.0s</strong></span>
+          <input id="paValveSlider" type="range" min="1000" max="60000" step="100" style="flex:1;accent-color:var(--p);" oninput="onValveSliderChange(this.value)">
+        </div>
+      </div>
+
+      <div id="paGrid" class="pa-grid"></div>
+      <div id="paAdvice" class="pa-advice"></div>
+
+      <div style="border-top:1px solid var(--line);padding-top:10px;margin-top:10px;">
+        <div class="cfg-grid" style="margin-bottom:8px;">
+          <div class="field"><label for="svBean">豆名 / 烘期</label><input id="svBean" placeholder="例: 耶加雪菲 12/10"></div>
+          <div class="field"><label for="svGrind">研磨刻度</label><input id="svGrind" placeholder="例: 2.4"></div>
+          <div class="field"><label for="svDose">粉重 (g)</label><input id="svDose" type="number" step="0.1" value="18.0" oninput="refreshYieldPreview()"></div>
+          <div class="field"><label for="svYield">液重 (g)</label><input id="svYield" type="number" step="0.1" placeholder="萃后称重" oninput="refreshYieldPreview()"></div>
+        </div>
+        <div id="svRatioHint" style="font-size:.8rem;color:var(--muted);margin-bottom:8px;">粉液比: --</div>
+
+        <div style="margin-bottom:8px;">
+          <span style="font-size:.78rem;color:var(--muted);">无底手柄肉眼观察（可多选）:</span>
+          <div id="svVisualTags" class="tag-group">
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">顺滑无喷</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">轻微喷溅</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">明显通道</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">出液偏慢</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">出液过快</button>
+          </div>
+        </div>
+        <div style="margin-bottom:10px;">
+          <span style="font-size:.78rem;color:var(--muted);">口感反馈:</span>
+          <div id="svTasteTags" class="tag-group">
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">平衡满意</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">偏酸欠萃</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">偏苦过萃</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">水感单薄</button>
+            <button type="button" class="tag-btn" onclick="toggleSurveyTag(this)">杂味发涩</button>
+          </div>
+        </div>
+        <div class="row" style="justify-content:flex-end;">
+          <button class="sm" onclick="closePuckModal()">仅查看不保存</button>
+          <button class="sm ok" onclick="saveDialinEntry()">保存到对比台账</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
 <script>
 const SOE_NAMES = {
@@ -1060,9 +1286,14 @@ function clearTrace() {
 // ============================================================================
 function getActiveTotalMs() {
   const p = profiles[activeProfIdx] || profiles[0];
-  if (!p || !p.steps || !p.steps.length) return 30000;
-  const sum = p.steps.reduce((a, s) => a + (Number(s.durationMs) || 0), 0);
-  return Math.max(5000, sum);
+  let profMs = 30000;
+  if (p && p.steps && p.steps.length) {
+    profMs = Math.max(5000, p.steps.reduce((a, s) => a + (Number(s.durationMs) || 0), 0));
+  }
+  if (replayState.active && replayState.totalMs > 0) {
+    return Math.max(profMs, replayState.totalMs);
+  }
+  return profMs;
 }
 
 function resizeChart() {
@@ -1216,20 +1447,13 @@ function drawMainChart(now) {
   const pw = w - padL - padR, ph = h - padT - padB;
   const totalMs = getActiveTotalMs();
 
-  let tip = null;
-  if (latestFrame && smoothEnabled && prevFrame && latestFrame.t > prevFrame.t) {
-    const a = Math.max(0, Math.min(1, (now - latestRecvTs) / 40));
-    tip = {
-      t: prevFrame.t + (latestFrame.t - prevFrame.t) * a,
-      p: prevFrame.p + (latestFrame.p - prevFrame.p) * a,
-      f: prevFrame.f + (latestFrame.f - prevFrame.f) * a,
-      va: prevFrame.va + (latestFrame.va - prevFrame.va) * a,
-      v: prevFrame.v + (latestFrame.v - prevFrame.v) * a,
-      rpm: prevFrame.rpm + (latestFrame.rpm - prevFrame.rpm) * a
-    };
-  }
+  const series = getDrawSeries(now);
+  const drawArr = series.arr;
+  const drawMarkers = series.markers;
+  const tip = series.tip;
+  const cur = series.cursorFrame;
 
-  stepMarkers.forEach(m => {
+  drawMarkers.forEach(m => {
     const x = padL + Math.min(1, m.t / totalMs) * pw;
     ctx.strokeStyle = pal.marker;
     ctx.lineWidth = 1 * dpr;
@@ -1240,7 +1464,7 @@ function drawMainChart(now) {
     ctx.fillText(`S${m.step}@${(m.t / 1000).toFixed(1)}s`, x + 2 * dpr, padT + ph - 4 * dpr);
   });
 
-  if (trace.length < 1) return;
+  if (drawArr.length < 1 && !tip) return;
 
   function plotSeries(valFn, maxVal, color, widthPx, dashed) {
     ctx.save();
@@ -1249,8 +1473,8 @@ function drawMainChart(now) {
     ctx.lineJoin = 'round';
     if (dashed) ctx.setLineDash([4 * dpr, 4 * dpr]);
     ctx.beginPath();
-    for (let i = 0; i < trace.length; i++) {
-      const d = trace[i];
+    for (let i = 0; i < drawArr.length; i++) {
+      const d = drawArr[i];
       const x = padL + Math.min(1, Math.max(0, d.t / totalMs)) * pw;
       const y = padT + ph - (Math.min(maxVal, Math.max(0, valFn(d))) / maxVal) * ph;
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
@@ -1258,14 +1482,14 @@ function drawMainChart(now) {
     if (tip) {
       const x = padL + Math.min(1, Math.max(0, tip.t / totalMs)) * pw;
       const y = padT + ph - (Math.min(maxVal, Math.max(0, valFn(tip))) / maxVal) * ph;
-      ctx.lineTo(x, y);
+      if (drawArr.length === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
 
     if (!smoothEnabled && !dashed) {
       ctx.fillStyle = color;
-      for (let i = Math.max(0, trace.length - 80); i < trace.length; i++) {
-        const d = trace[i];
+      for (let i = Math.max(0, drawArr.length - 80); i < drawArr.length; i++) {
+        const d = drawArr[i];
         const x = padL + Math.min(1, Math.max(0, d.t / totalMs)) * pw;
         const y = padT + ph - (Math.min(maxVal, Math.max(0, valFn(d))) / maxVal) * ph;
         ctx.beginPath(); ctx.arc(x, y, 2 * dpr, 0, Math.PI * 2); ctx.fill();
@@ -1274,25 +1498,25 @@ function drawMainChart(now) {
     ctx.restore();
   }
 
-  if (showArb && trace.length > 0) {
+  if (showArb && drawArr.length > 0) {
     // Shaded background band + transition markers for Min-Max arbitration (0=FLOW, 1=PRESS_OPV)
     const getArb = d => (d.m === 0 || d.m === 1) ? d.m : (d.p >= 8.70 ? 1 : 0);
     ctx.save();
     let segStart = 0;
-    let prevM = getArb(trace[0]);
-    for (let i = 1; i <= trace.length; i++) {
-      const isEnd = (i === trace.length);
-      const currM = isEnd ? prevM : getArb(trace[i]);
+    let prevM = getArb(drawArr[0]);
+    for (let i = 1; i <= drawArr.length; i++) {
+      const isEnd = (i === drawArr.length);
+      const currM = isEnd ? prevM : getArb(drawArr[i]);
       if (isEnd || currM !== prevM) {
         if (prevM === 1) {
-          const x0 = padL + Math.min(1, Math.max(0, trace[segStart].t / totalMs)) * pw;
-          const x1 = padL + Math.min(1, Math.max(0, trace[i - 1].t / totalMs)) * pw;
+          const x0 = padL + Math.min(1, Math.max(0, drawArr[segStart].t / totalMs)) * pw;
+          const x1 = padL + Math.min(1, Math.max(0, drawArr[i - 1].t / totalMs)) * pw;
           ctx.fillStyle = 'rgba(248,81,73,0.13)';
           ctx.fillRect(x0, padT, Math.max(1.5 * dpr, x1 - x0), ph);
         }
         if (!isEnd) {
-          const tx = padL + Math.min(1, Math.max(0, trace[i].t / totalMs)) * pw;
-          const ty = padT + ph - (Math.min(10, Math.max(0, trace[i].p)) / 10) * ph;
+          const tx = padL + Math.min(1, Math.max(0, drawArr[i].t / totalMs)) * pw;
+          const ty = padT + ph - (Math.min(10, Math.max(0, drawArr[i].p)) / 10) * ph;
           ctx.strokeStyle = currM === 1 ? 'rgba(248,81,73,0.65)' : 'rgba(63,185,80,0.65)';
           ctx.lineWidth = 1.1 * dpr;
           ctx.setLineDash([4 * dpr, 3 * dpr]);
@@ -1317,15 +1541,14 @@ function drawMainChart(now) {
   if (showVc)    plotSeries(d => d.v, 6.5, pal.vc, 1.4, true);
   if (showRpm)   plotSeries(d => d.rpm, 2500, pal.rpm, 1.3, false);
 
-  const cur = tip || trace[trace.length - 1];
-  if (cur && cur.t > 0) {
+  if (cur && (cur.t > 0 || replayState.active)) {
     const cx = padL + Math.min(1, Math.max(0, cur.t / totalMs)) * pw;
     ctx.strokeStyle = pal.cursor;
     ctx.lineWidth = 1.2 * dpr;
     ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + ph); ctx.stroke();
     if (showAxisP) {
       const cy = padT + ph - (Math.min(10, Math.max(0, cur.p)) / 10) * ph;
-      const pulse = (latestFrame && latestFrame.b) ? (1 + 0.35 * Math.sin(now * 0.008)) : 1;
+      const pulse = (!replayState.active && latestFrame && latestFrame.b) ? (1 + 0.35 * Math.sin(now * 0.008)) : 1;
       ctx.fillStyle = pal.halo;
       ctx.beginPath(); ctx.arc(cx, cy, 8 * dpr * pulse, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = pal.p;
@@ -1346,13 +1569,14 @@ function drawMainChart(now) {
       ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, padT + ph); ctx.stroke();
       ctx.restore();
 
-      // Find nearest telemetry sample in trace
+      // Find nearest telemetry sample in trace or replay
+      const hoverPool = replayState.active ? replayState.samples : trace;
       let sample = null;
-      if (trace.length > 0) {
+      if (hoverPool.length > 0) {
         let bestDist = Infinity;
-        for (let i = 0; i < trace.length; i++) {
-          const dist = Math.abs(trace[i].t - tMs);
-          if (dist < bestDist) { bestDist = dist; sample = trace[i]; }
+        for (let i = 0; i < hoverPool.length; i++) {
+          const dist = Math.abs(hoverPool[i].t - tMs);
+          if (dist < bestDist) { bestDist = dist; sample = hoverPool[i]; }
         }
         if (bestDist > Math.max(800, totalMs * 0.04)) sample = null;
       }
@@ -1432,10 +1656,26 @@ function getPlannedFlowAt(tMs) {
 
 function renderLoop(now) {
   uiFrames++;
+  if (replayState.active) {
+    if (replayState.playing) {
+      if (replayState.lastTickMs > 0) {
+        replayState.cursorMs += (now - replayState.lastTickMs) * replayState.speed;
+        if (replayState.cursorMs >= replayState.totalMs) {
+          replayState.cursorMs = replayState.totalMs;
+          replayState.playing = false;
+          document.getElementById('btnReplayPlay').textContent = '播放';
+        }
+      }
+      replayState.lastTickMs = now;
+      syncReplayUiToCursor();
+    } else {
+      replayState.lastTickMs = 0;
+    }
+  }
   if (document.getElementById('page-dash').classList.contains('active')) {
     drawMainChart(now);
   }
-  if (domDirty && latestFrame && now - lastDomTs >= 60) {
+  if (!replayState.active && domDirty && latestFrame && now - lastDomTs >= 60) {
     updateDom(latestFrame);
     domDirty = false;
     lastDomTs = now;
@@ -1555,6 +1795,7 @@ function connectWS() {
     document.getElementById('wsBadge').className = 'badge ok';
     log('WebSocket 已连接');
     sendCmd('S');
+    loadHistoryList(true);
   };
   ws.onclose = () => {
     document.getElementById('wsBadge').textContent = 'WS 断开';
@@ -1595,12 +1836,21 @@ function connectWS() {
 
       wsFrames++;
       if (prevBrew === 0 && d.b === 1) {
+        if (replayState.active) exitReplay(true);
         trace = [];
         stepMarkers = [];
         prevStep = d.s;
       } else if (d.b === 1 && prevStep !== -1 && d.s !== prevStep) {
         stepMarkers.push({t: d.t, step: d.s});
         prevStep = d.s;
+      }
+
+      if (d.b === 1 && latestFrame && latestFrame.b === 1 && (d.t - latestFrame.t > 320)) {
+        maybeReconstructActive();
+      }
+      if (prevBrew === 1 && d.b === 0) {
+        const finishedTrace = trace.slice();
+        setTimeout(() => handleBrewFinished(finishedTrace), 450);
       }
       prevBrew = d.b;
 
@@ -2009,6 +2259,680 @@ async function startConnTest() {
   }
 }
 
+// ============================================================================
+// Dual-Bucket History, Reconnect Rebuild, 25Hz Video Replay & Puck Analysis
+// ============================================================================
+const TABLE_2_0 = [
+  [0.0, 1000.0], [3.0, 1300.0], [4.0, 1530.0], [5.0, 1665.0],
+  [6.0, 1800.0], [7.0, 1940.0], [8.0, 2100.0], [8.5, 2160.0], [8.8, 2180.0]
+];
+const TABLE_2_5 = [
+  [0.0, 1200.0], [3.0, 1450.0], [4.3, 1620.0], [4.8, 1680.0],
+  [5.85, 1846.0], [6.67, 2010.0], [7.3, 2055.0], [7.5, 2075.0],
+  [7.8, 2100.0], [8.0, 2120.0], [8.5, 2210.0], [9.0, 2230.0]
+];
+
+function lookupTableRpm(tbl, p) {
+  if (p <= tbl[0][0]) return tbl[0][1];
+  if (p >= tbl[tbl.length - 1][0]) return tbl[tbl.length - 1][1];
+  for (let i = 0; i < tbl.length - 1; i++) {
+    if (p >= tbl[i][0] && p < tbl[i + 1][0]) {
+      const rp = tbl[i + 1][0] - tbl[i][0];
+      const rn = tbl[i + 1][1] - tbl[i][1];
+      return tbl[i][1] + rn * (p - tbl[i][0]) / rp;
+    }
+  }
+  return 1000.0;
+}
+
+function estimateFlow(p, rpm) {
+  if (rpm < 200) return 0.0;
+  const r20 = lookupTableRpm(TABLE_2_0, p);
+  const r25 = lookupTableRpm(TABLE_2_5, p);
+  const slope = (r25 - r20) * 2.0;
+  if (Math.abs(slope) < 10.0) return 2.0;
+  const f = 2.0 + (rpm - r20) / slope;
+  return Math.max(0.0, Math.min(6.0, f));
+}
+
+function parseShotCsv(csvText) {
+  const lines = csvText.trim().split(/\r?\n/);
+  const samples = [];
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i].trim();
+    if (!ln || ln.startsWith('t,')) continue;
+    const c = ln.split(',');
+    if (c.length < 10) continue;
+    const p = parseFloat(c[1]) || 0;
+    const v = parseFloat(c[5]) || 0;
+    const va = parseFloat(c[6]);
+    const m = c.length >= 11 ? parseInt(c[10], 10) : (p >= 8.70 ? 1 : 0);
+    samples.push({
+      t: parseInt(c[0], 10) || 0,
+      p,
+      f: parseFloat(c[2]) || 0,
+      rpm: parseFloat(c[3]) || 0,
+      trpm: parseFloat(c[4]) || 0,
+      v,
+      va: isNaN(va) ? Math.min(2.15, Math.max(0, v)) : va,
+      b: parseInt(c[7], 10) || 0,
+      s: parseInt(c[8], 10) || 0,
+      e: parseInt(c[9], 10) || 0,
+      m: isNaN(m) ? (p >= 8.70 ? 1 : 0) : m
+    });
+  }
+  return samples;
+}
+
+function extractMarkers(samples) {
+  const mk = [];
+  let prevS = -1;
+  for (let i = 0; i < samples.length; i++) {
+    if (prevS !== -1 && samples[i].s !== prevS) {
+      mk.push({ t: samples[i].t, step: samples[i].s });
+    }
+    prevS = samples[i].s;
+  }
+  return mk;
+}
+
+const replayState = {
+  active: false,
+  playing: false,
+  progressive: true,
+  speed: 1,
+  cursorMs: 0,
+  totalMs: 0,
+  lastTickMs: 0,
+  shotId: null,
+  samples: [],
+  markers: []
+};
+
+function getSampleAtTime(arr, tMs) {
+  if (!arr.length) return null;
+  if (tMs <= arr[0].t) return arr[0];
+  if (tMs >= arr[arr.length - 1].t) return arr[arr.length - 1];
+  let lo = 0, hi = arr.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid].t <= tMs) lo = mid; else hi = mid;
+  }
+  const a = arr[lo], b = arr[hi];
+  const span = Math.max(1, b.t - a.t);
+  const k = (tMs - a.t) / span;
+  return {
+    t: tMs,
+    p: a.p + (b.p - a.p) * k,
+    f: a.f + (b.f - a.f) * k,
+    rpm: a.rpm + (b.rpm - a.rpm) * k,
+    trpm: a.trpm + (b.trpm - a.trpm) * k,
+    v: a.v + (b.v - a.v) * k,
+    va: a.va + (b.va - a.va) * k,
+    b: 1,
+    s: a.s,
+    e: b.e,
+    m: k < 0.5 ? a.m : b.m
+  };
+}
+
+function syncReplayUiToCursor() {
+  if (!replayState.active) return;
+  const s = getSampleAtTime(replayState.samples, replayState.cursorMs);
+  if (s) updateDom(s);
+  const sl = document.getElementById('replaySlider');
+  if (sl) sl.value = Math.round(replayState.cursorMs);
+  document.getElementById('replayTimeLbl').textContent =
+    `${(replayState.cursorMs / 1000).toFixed(2)} / ${(replayState.totalMs / 1000).toFixed(2)}s`;
+}
+
+function enterReplay(samples, label, shotId) {
+  if (!samples || !samples.length) return;
+  replayState.active = true;
+  replayState.playing = true;
+  replayState.speed = parseFloat(document.getElementById('replaySpeed').value) || 1;
+  replayState.samples = samples;
+  replayState.markers = extractMarkers(samples);
+  replayState.totalMs = Math.max(40, samples[samples.length - 1].t);
+  replayState.cursorMs = 0;
+  replayState.lastTickMs = performance.now();
+  replayState.shotId = shotId || null;
+
+  const sl = document.getElementById('replaySlider');
+  sl.max = replayState.totalMs;
+  sl.value = 0;
+  document.getElementById('replayBadge').textContent = label || '回放模式';
+  document.getElementById('btnReplayPlay').textContent = '暂停';
+  document.getElementById('replayBar').classList.add('show');
+  staticDirty = true;
+  syncReplayUiToCursor();
+  showPage('dash');
+}
+
+function exitReplay(silent) {
+  replayState.active = false;
+  replayState.playing = false;
+  document.getElementById('replayBar').classList.remove('show');
+  staticDirty = true;
+  if (!silent && latestFrame) updateDom(latestFrame);
+}
+
+function toggleReplayPlay() {
+  if (!replayState.active) return;
+  if (!replayState.playing && replayState.cursorMs >= replayState.totalMs) {
+    replayState.cursorMs = 0;
+  }
+  replayState.playing = !replayState.playing;
+  replayState.lastTickMs = replayState.playing ? performance.now() : 0;
+  document.getElementById('btnReplayPlay').textContent = replayState.playing ? '暂停' : '播放';
+}
+
+function seekReplayMs(ms) {
+  if (!replayState.active) return;
+  replayState.cursorMs = Math.max(0, Math.min(replayState.totalMs, Number(ms) || 0));
+  syncReplayUiToCursor();
+}
+
+function onReplayScrub(val) {
+  if (!replayState.active) return;
+  replayState.playing = false;
+  document.getElementById('btnReplayPlay').textContent = '播放';
+  seekReplayMs(val);
+}
+
+function stepReplayFrame(dir) {
+  if (!replayState.active) return;
+  replayState.playing = false;
+  document.getElementById('btnReplayPlay').textContent = '播放';
+  seekReplayMs(replayState.cursorMs + dir * 40);
+}
+
+function setReplaySpeed(val) {
+  replayState.speed = parseFloat(val) || 1;
+}
+
+function toggleReplayProgressive() {
+  replayState.progressive = !replayState.progressive;
+  const b = document.getElementById('btnReplayProg');
+  b.classList.toggle('on', replayState.progressive);
+  b.textContent = replayState.progressive ? '逐步绘制' : '全曲线+游标';
+}
+
+let histCache = { nextId: 1, items: [], activeBrewing: 0, fsFree: 0 };
+let activeHistTab = 'normal';
+let pendingMissedShotId = null;
+let lastActiveReconMs = 0;
+
+function loadHistoryList(onReconnect) {
+  return fetch(`${espBase()}/api/history?_=${Date.now()}`, { cache: 'no-store' })
+    .then(r => r.json())
+    .then(data => {
+      histCache = data || { items: [] };
+      renderHistoryTable();
+      const items = histCache.items || [];
+      const maxId = items.reduce((m, x) => Math.max(m, x.id || 0), 0);
+      const lastSeen = parseInt(localStorage.getItem('lastSeenShotId') || '0', 10);
+      if (onReconnect) {
+        if (histCache.activeBrewing) {
+          maybeReconstructActive();
+        } else if (maxId > lastSeen && lastSeen > 0 && prevBrew === 0) {
+          pendingMissedShotId = maxId;
+          const newest = items.find(x => x.id === maxId);
+          document.getElementById('rebuildBannerTxt').textContent =
+            `检测到断网期间新增 #${maxId}（${((newest?.durMs || 0)/1000).toFixed(1)}s，峰值 ${newest?.maxP || '--'} Bar），点击从 ESP32 恢复 25 Hz 曲线。`;
+          document.getElementById('rebuildBanner').classList.add('show');
+        }
+        if (maxId > lastSeen) localStorage.setItem('lastSeenShotId', String(maxId));
+      } else if (maxId > lastSeen) {
+        localStorage.setItem('lastSeenShotId', String(maxId));
+      }
+      return histCache;
+    })
+    .catch(() => null);
+}
+
+function switchHistTab(tab) {
+  activeHistTab = tab;
+  document.getElementById('tabHistNorm').classList.toggle('on', tab === 'normal');
+  document.getElementById('tabHistOther').classList.toggle('on', tab === 'other');
+  renderHistoryTable();
+}
+
+function renderHistoryTable() {
+  const items = (histCache.items || []).slice().sort((a, b) => (b.id || 0) - (a.id || 0));
+  const norm = items.filter(x => x.cat === 'normal');
+  const other = items.filter(x => x.cat !== 'normal');
+  document.getElementById('tabHistNorm').textContent = `正常萃取 (${norm.length}/10)`;
+  document.getElementById('tabHistOther').textContent = `疑似盲碗 / 其他 (${other.length}/10)`;
+  if (typeof histCache.fsFree === 'number') {
+    document.getElementById('histFsBadge').textContent = `剩余 ${(histCache.fsFree / 1024).toFixed(0)} KB`;
+  }
+  const list = activeHistTab === 'normal' ? norm : other;
+  const reasonMap = {
+    ok: '正常萃取', blind_suspect: '疑似盲碗', short: '短停/冲洗',
+    low_p: '低压未建压', fault: '故障跳闸'
+  };
+  document.getElementById('histBody').innerHTML = list.map(x => {
+    const swapCat = x.cat === 'normal' ? 'other' : 'normal';
+    const swapLbl = x.cat === 'normal' ? '移至其他' : '移至正常';
+    const nasTag = x.uploaded ? '<span class="badge ok">NAS已存</span>' : '<span class="badge">仅ESP32</span>';
+    return `<tr>
+      <td class="tabular">#${x.id}</td>
+      <td class="tabular">${((x.durMs || 0) / 1000).toFixed(1)}s / ${x.maxP}B</td>
+      <td class="tabular">${x.opvPct ?? 0}% (${x.frames || 0}帧)</td>
+      <td>${reasonMap[x.reason] || x.reason || '--'} ${nasTag}</td>
+      <td>
+        <div class="row" style="gap:4px;">
+          <button class="sm primary" onclick="loadReplayById(${x.id}, false)">回放</button>
+          <button class="sm ok" onclick="loadReplayById(${x.id}, true)">体检</button>
+          <button class="sm" onclick="tagHistoryItem(${x.id}, '${swapCat}')">${swapLbl}</button>
+          <button class="sm danger" onclick="deleteHistoryItem(${x.id})">删</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="5" style="color:var(--muted);text-align:center;">该桶暂无记录</td></tr>';
+}
+
+function loadReplayById(id, openAnalysis) {
+  fetch(`${espBase()}/api/history/get?id=${id}&_=${Date.now()}`, { cache: 'no-store' })
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+    .then(txt => {
+      const samples = parseShotCsv(txt);
+      if (!samples.length) throw new Error('CSV 为空');
+      enterReplay(samples, `回放 #${id}`, id);
+      if (openAnalysis) openPuckAnalysis(samples, { shotId: id, wsLoss: false, source: 'esp32' });
+      log(`已加载 ESP32 无损回放 #${id} (${samples.length} 帧)`);
+    })
+    .catch(e => log(`读取回放 #${id} 失败: ${e}`));
+}
+
+function tagHistoryItem(id, cat) {
+  fetch(`${espBase()}/api/history/tag`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ id: String(id), cat })
+  }).then(() => loadHistoryList(false));
+}
+
+function deleteHistoryItem(id) {
+  fetch(`${espBase()}/api/history/del`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ id: String(id) })
+  }).then(() => loadHistoryList(false));
+}
+
+function maybeReconstructActive() {
+  const now = Date.now();
+  if (now - lastActiveReconMs < 2000) return;
+  lastActiveReconMs = now;
+  fetch(`${espBase()}/api/history/active?_=${now}`, { cache: 'no-store' })
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.text(); })
+    .then(txt => {
+      const s = parseShotCsv(txt);
+      if (s.length > trace.length) {
+        trace = s;
+        stepMarkers = extractMarkers(s);
+        log(`萃中已从 ESP32 补全无损曲线 (${s.length} 帧)`);
+      }
+    }).catch(() => {});
+}
+
+function acceptRebuildBanner() {
+  document.getElementById('rebuildBanner').classList.remove('show');
+  if (pendingMissedShotId) loadReplayById(pendingMissedShotId, true);
+}
+
+function dismissRebuildBanner() {
+  document.getElementById('rebuildBanner').classList.remove('show');
+}
+
+// --- Post-shot auto rebuild & Puck Physical Analysis ---
+let autoSurveyEnabled = localStorage.getItem('autoSurveyEnabled') !== '0';
+function syncAutoSurveyBtn() {
+  const b = document.getElementById('btnAutoSurvey');
+  if (!b) return;
+  b.classList.toggle('on', autoSurveyEnabled);
+  b.textContent = `萃后问卷: ${autoSurveyEnabled ? '开' : '关'}`;
+}
+function toggleAutoSurvey() {
+  autoSurveyEnabled = !autoSurveyEnabled;
+  localStorage.setItem('autoSurveyEnabled', autoSurveyEnabled ? '1' : '0');
+  syncAutoSurveyBtn();
+}
+
+function calcMaxDt(arr) {
+  let maxDt = 0;
+  for (let i = 1; i < arr.length; i++) {
+    const dt = arr[i].t - arr[i - 1].t;
+    if (dt > maxDt) maxDt = dt;
+  }
+  return maxDt;
+}
+
+function handleBrewFinished(wsTrace) {
+  loadHistoryList(false).then(hist => {
+    const items = (hist && hist.items) ? hist.items : [];
+    const latest = items.length ? items[items.length - 1] : null;
+    const maxDt = calcMaxDt(wsTrace);
+    const hasLoss = wsTrace.length < 10 || maxDt > 300 || (latest && wsTrace.length < latest.frames * 0.85);
+    if (hasLoss && latest) {
+      fetch(`${espBase()}/api/history/get?id=${latest.id}&_=${Date.now()}`, { cache: 'no-store' })
+        .then(r => r.ok ? r.text() : Promise.reject())
+        .then(txt => {
+          const clean = parseShotCsv(txt);
+          if (clean.length > 0) {
+            trace = clean;
+            stepMarkers = extractMarkers(clean);
+            log(`萃后检测到 WS 丢帧 (max_dt=${maxDt}ms)，已从 ESP32 #${latest.id} 无损重建 ${clean.length} 帧`);
+            if (autoSurveyEnabled) openPuckAnalysis(clean, { shotId: latest.id, wsLoss: false, source: 'esp32_rebuilt' });
+            return;
+          }
+          if (autoSurveyEnabled) openPuckAnalysis(wsTrace, { shotId: latest?.id, wsLoss: true });
+        }).catch(() => {
+          if (autoSurveyEnabled) openPuckAnalysis(wsTrace, { shotId: latest?.id, wsLoss: true });
+        });
+    } else if (autoSurveyEnabled && wsTrace.length >= 10) {
+      openPuckAnalysis(wsTrace, { shotId: latest ? latest.id : null, wsLoss: maxDt > 300 });
+    }
+  });
+}
+
+function detectValveCloseMs(samples) {
+  if (!samples || samples.length < 10) return 0;
+  const endT = samples[samples.length - 1].t;
+  const scanFrom = Math.max(0, endT - 6000);
+  // Look backward for dead-head jump when manual solenoid closes before pump stops
+  for (let i = samples.length - 1; i >= 2; i--) {
+    if (samples[i].t < scanFrom) break;
+    if (samples[i].p >= 8.55 && samples[i - 1].p >= 8.55) {
+      // Find start of this high-P plateau if preceded by lower pressure rise
+      let j = i;
+      while (j > 0 && samples[j - 1].p >= 8.35 && samples[j - 1].t >= scanFrom) j--;
+      if (j > 2 && samples[j].p - samples[Math.max(0, j - 4)].p >= 0.8 && (endT - samples[j].t) >= 400) {
+        return samples[j].t;
+      }
+      break;
+    }
+  }
+  return endT;
+}
+
+function analyzeShot(samples, opts) {
+  const roast = (opts && opts.roast) || 'medium';
+  const endMs = (opts && opts.valveCloseMs) || samples[samples.length - 1].t;
+  const win = samples.filter(s => s.t <= endMs);
+  if (win.length < 5) return { valid: false, reason: '样本过少' };
+  const durMs = win[win.length - 1].t;
+  const tripped = win.some(s => s.e !== 0);
+  if (tripped) return { valid: false, reason: '触发安全保护跳闸，跳过粉饼研判', durMs };
+  if (durMs < 8000) return { valid: false, reason: '萃取不足 8s（短停/冲洗），跳过粉饼研判', durMs };
+
+  let tBuild = null, maxP = 0, opvCnt = 0, satCnt = 0, chanCnt = 0, cumVol = 0;
+  let rPeak = 0, rPeakT = 0, rEnd = 0;
+  let piFirst = null, piLast = null;
+  const rSeries = [];
+
+  for (let i = 0; i < win.length; i++) {
+    const s = win[i];
+    if (s.p > maxP) maxP = s.p;
+    if (tBuild === null && s.p >= 1.0) tBuild = s.t;
+    if (s.s === 1) {
+      if (!piFirst) piFirst = s;
+      piLast = s;
+    }
+    const am = (s.m === 0 || s.m === 1) ? s.m : (s.p >= 8.70 ? 1 : 0);
+    if (am === 1) opvCnt++;
+    if (s.v - s.va > 0.05) satCnt++;
+
+    const ef = estimateFlow(s.p, s.rpm);
+    if (i > 0) {
+      const dtS = Math.max(0, (s.t - win[i - 1].t) / 1000.0);
+      if (dtS < 0.5) cumVol += ef * dtS;
+    }
+    if (s.t >= 3000 && ef >= 0.5 && s.p >= 1.5) {
+      const rVal = s.p / ef;
+      rSeries.push({ t: s.t, r: rVal });
+      if (rVal > rPeak) { rPeak = rVal; rPeakT = s.t; }
+    }
+    if (i >= 5) {
+      const prev = win[i - 5];
+      const dtS = (s.t - prev.t) / 1000.0;
+      if (dtS > 0.05 && s.t > 4000) {
+        const dpdt = (s.p - prev.p) / dtS;
+        const efPrev = estimateFlow(prev.p, prev.rpm);
+        if (dpdt < -1.0 && ef - efPrev > 0.25) chanCnt++;
+      }
+    }
+  }
+  if (rSeries.length >= 3) {
+    const tail = rSeries.slice(-3);
+    rEnd = tail.reduce((a, x) => a + x.r, 0) / tail.length;
+  }
+  const drDt = (rPeak > 0 && durMs > rPeakT + 1000) ? ((rEnd - rPeak) / ((durMs - rPeakT) / 1000.0)) : 0;
+  const piSlope = (piFirst && piLast && piLast.t > piFirst.t + 500)
+    ? ((piLast.p - piFirst.p) / ((piLast.t - piFirst.t) / 1000.0)) : 0;
+  const opvPct = (opvCnt * 100) / win.length;
+  const satPct = (satCnt * 100) / win.length;
+
+  const opvTarget = roast === 'light' ? [20, 50] : (roast === 'dark' ? [40, 70] : [30, 60]);
+  const advice = [];
+  let level = 'ok';
+  if (opvPct > opvTarget[1] + 15) {
+    level = 'warn';
+    advice.push(`OPV 限压占比偏高 (${opvPct.toFixed(0)}%，参考 ${opvTarget[0]}–${opvTarget[1]}%)，研磨可能偏细，建议调粗 1–2 格。`);
+  } else if (opvPct < 5 && maxP < 7.8) {
+    level = 'warn';
+    advice.push(`全程未触及 OPV 且峰值仅 ${maxP.toFixed(2)} Bar，研磨偏粗，建议调细。`);
+  } else {
+    advice.push(`OPV 占比 ${opvPct.toFixed(0)}% 处于${roast === 'light' ? '浅烘' : roast === 'dark' ? '深烘' : '中烘'}健康区间。`);
+  }
+  if (chanCnt > 0) {
+    level = 'warn';
+    advice.push(`检测到 ${chanCnt} 次瞬态压降+流速抬头，疑似通道/喷溅，建议检查布粉压粉或减缓预浸泡升压。`);
+  }
+  if (satPct > 45) advice.push(`DAC 饱和占比 ${satPct.toFixed(0)}%（触及 2.15V 钳位），说明当前偏细且目标流偏高。`);
+  if (drDt < -0.35) advice.push(`后段阻力衰减较快 (${drDt.toFixed(2)} /s)，建议适当缩短 BREW 或增加降压收尾。`);
+
+  return {
+    valid: true, durMs, tBuild, piSlope, opvPct, rPeak, drDt, chanCnt, satPct, cumVol, maxP, level, advice
+  };
+}
+
+let currentPaCtx = { samples: [], roast: 'medium', valveCloseMs: 0, shotId: null, wsLoss: false, lastRes: null };
+
+function openCurrentPuckAnalysis() {
+  if (!trace.length) { log('当前暂无曲线可体检'); return; }
+  openPuckAnalysis(trace.slice(), { wsLoss: calcMaxDt(trace) > 300 });
+}
+
+function openReplayPuckAnalysis() {
+  if (!replayState.active || !replayState.samples.length) return;
+  openPuckAnalysis(replayState.samples, { shotId: replayState.shotId, wsLoss: false, source: 'esp32' });
+}
+
+function openPuckAnalysis(samples, meta) {
+  if (!samples || !samples.length) return;
+  const endT = samples[samples.length - 1].t;
+  const autoValve = detectValveCloseMs(samples);
+  currentPaCtx = {
+    samples,
+    roast: currentPaCtx.roast || 'medium',
+    valveCloseMs: autoValve || endT,
+    shotId: (meta && meta.shotId) || null,
+    wsLoss: !!(meta && meta.wsLoss),
+    lastRes: null
+  };
+  const sl = document.getElementById('paValveSlider');
+  sl.min = Math.min(endT, 2000);
+  sl.max = endT;
+  sl.value = currentPaCtx.valveCloseMs;
+  document.getElementById('paValveLbl').textContent = `${(currentPaCtx.valveCloseMs / 1000).toFixed(1)}s`;
+
+  const qb = document.getElementById('paQualityBadge');
+  const recBtn = document.getElementById('btnPaRecover');
+  if (currentPaCtx.wsLoss) {
+    qb.textContent = 'WS 存在丢帧'; qb.className = 'badge warn';
+    recBtn.style.display = 'inline-flex';
+  } else {
+    qb.textContent = (meta && meta.source) ? 'ESP32 25Hz 无损' : '25 Hz 完整';
+    qb.className = 'badge ok';
+    recBtn.style.display = 'none';
+  }
+
+  // Inherit bean/dose/grind from last log
+  const logs = getDialinLog();
+  if (logs.length > 0) {
+    if (!document.getElementById('svBean').value) document.getElementById('svBean').value = logs[0].bean || '';
+    if (!document.getElementById('svGrind').value) document.getElementById('svGrind').value = logs[0].grind || '';
+    document.getElementById('svDose').value = logs[0].dose || 18.0;
+  }
+  refreshYieldPreview();
+  runAndRenderPuckAnalysis();
+  document.getElementById('puckModal').classList.add('show');
+}
+
+function closePuckModal() {
+  document.getElementById('puckModal').classList.remove('show');
+}
+
+function setAnalysisRoast(roast) {
+  currentPaCtx.roast = roast;
+  document.querySelectorAll('[data-roast]').forEach(b => b.classList.toggle('active', b.dataset.roast === roast));
+  runAndRenderPuckAnalysis();
+}
+
+function onValveSliderChange(val) {
+  currentPaCtx.valveCloseMs = Number(val) || currentPaCtx.valveCloseMs;
+  document.getElementById('paValveLbl').textContent = `${(currentPaCtx.valveCloseMs / 1000).toFixed(1)}s`;
+  runAndRenderPuckAnalysis();
+}
+
+function runAndRenderPuckAnalysis() {
+  const res = analyzeShot(currentPaCtx.samples, {
+    roast: currentPaCtx.roast,
+    valveCloseMs: currentPaCtx.valveCloseMs
+  });
+  currentPaCtx.lastRes = res;
+  const grid = document.getElementById('paGrid');
+  const adv = document.getElementById('paAdvice');
+  if (!res.valid) {
+    grid.innerHTML = '';
+    adv.className = 'pa-advice err';
+    adv.textContent = res.reason;
+    return;
+  }
+  grid.innerHTML = [
+    ['有效时长', `${(res.durMs / 1000).toFixed(1)} s`],
+    ['建压 t_build', res.tBuild !== null ? `${(res.tBuild / 1000).toFixed(2)} s` : '--'],
+    ['预浸泡升压', `${res.piSlope.toFixed(2)} B/s`],
+    ['OPV 占比', `${res.opvPct.toFixed(1)} %`],
+    ['峰值阻力 R_peak', res.rPeak > 0 ? res.rPeak.toFixed(2) : '--'],
+    ['后段衰减 dR/dt', `${res.drDt.toFixed(2)} /s`],
+    ['DAC 饱和占比', `${res.satPct.toFixed(1)} %`],
+    ['泵估算总水量', `${res.cumVol.toFixed(1)} ml`]
+  ].map(([k, v]) => `<div class="pa-box"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+  adv.className = `pa-advice ${res.level === 'warn' ? 'warn' : ''}`;
+  adv.innerHTML = res.advice.map(a => `• ${a}`).join('<br>');
+}
+
+function reconstructCurrentForAnalysis() {
+  const nh = document.getElementById('nasHost').value.trim() || '192.168.6.242';
+  const tryEsp = currentPaCtx.shotId
+    ? fetch(`${espBase()}/api/history/get?id=${currentPaCtx.shotId}&_=${Date.now()}`).then(r => r.ok ? r.text() : Promise.reject())
+    : Promise.reject();
+  tryEsp.catch(() => fetch(`http://${nh}:8091/shots/latest`).then(r => r.ok ? r.text() : Promise.reject()))
+    .then(txt => {
+      const s = parseShotCsv(txt);
+      if (s.length) openPuckAnalysis(s, { shotId: currentPaCtx.shotId, wsLoss: false, source: 'rebuilt' });
+    })
+    .catch(() => log('ESP32 与 NAS 均未找到可重建的无损 CSV'));
+}
+
+function toggleSurveyTag(btn) { btn.classList.toggle('active'); }
+
+function refreshYieldPreview() {
+  const dose = parseFloat(document.getElementById('svDose').value) || 0;
+  const yld = parseFloat(document.getElementById('svYield').value) || 0;
+  const el = document.getElementById('svRatioHint');
+  if (dose > 0 && yld > 0) {
+    el.textContent = `粉液比: 1 : ${(yld / dose).toFixed(2)}`;
+  } else {
+    el.textContent = '粉液比: --';
+  }
+}
+
+function getDialinLog() {
+  try { return JSON.parse(localStorage.getItem('espresso_dialin_log') || '[]'); } catch (e) { return []; }
+}
+
+function saveDialinEntry() {
+  const logs = getDialinLog();
+  const dose = parseFloat(document.getElementById('svDose').value) || 18.0;
+  const yld = parseFloat(document.getElementById('svYield').value) || 0;
+  const visuals = Array.from(document.querySelectorAll('#svVisualTags .tag-btn.active')).map(b => b.textContent);
+  const tastes = Array.from(document.querySelectorAll('#svTasteTags .tag-btn.active')).map(b => b.textContent);
+  const r = currentPaCtx.lastRes || {};
+  logs.unshift({
+    ts: new Date().toLocaleString('zh-CN', { hour12: false }),
+    shotId: currentPaCtx.shotId,
+    bean: document.getElementById('svBean').value.trim() || '未命名豆子',
+    roast: currentPaCtx.roast,
+    grind: document.getElementById('svGrind').value.trim() || '--',
+    dose,
+    yieldG: yld,
+    ratio: (dose > 0 && yld > 0) ? `1:${(yld / dose).toFixed(1)}` : '--',
+    tBuild: r.tBuild != null ? `${(r.tBuild / 1000).toFixed(1)}s` : '--',
+    opvPct: r.opvPct != null ? `${r.opvPct.toFixed(0)}%` : '--',
+    rPeak: r.rPeak ? r.rPeak.toFixed(2) : '--',
+    visuals,
+    tastes
+  });
+  if (logs.length > 20) logs.length = 20;
+  localStorage.setItem('espresso_dialin_log', JSON.stringify(logs));
+  renderDialinTable();
+  closePuckModal();
+  log('已保存到本地拨粉对比台账');
+}
+
+function renderDialinTable() {
+  const logs = getDialinLog();
+  const rMap = { light: '浅烘', medium: '中烘', dark: '深烘' };
+  document.getElementById('dialinBody').innerHTML = logs.map((x, idx) => `<tr>
+    <td class="tabular">${x.ts}</td>
+    <td>${x.bean} <span class="badge">${rMap[x.roast] || x.roast}</span></td>
+    <td class="tabular">${x.grind} · ${x.dose}g→${x.yieldG || '--'}g (${x.ratio})</td>
+    <td class="tabular">${x.tBuild} / ${x.opvPct} / ${x.rPeak}</td>
+    <td>${[...(x.visuals || []), ...(x.tastes || [])].join(' · ') || '--'}</td>
+    <td>
+      <div class="row" style="gap:4px;">
+        ${x.shotId ? `<button class="sm primary" onclick="loadReplayById(${x.shotId}, false)">回放</button>` : ''}
+        <button class="sm danger" onclick="deleteDialinEntry(${idx})">删</button>
+      </div>
+    </td>
+  </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted);text-align:center;">暂无拨粉记录</td></tr>';
+}
+
+function deleteDialinEntry(idx) {
+  const logs = getDialinLog();
+  logs.splice(idx, 1);
+  localStorage.setItem('espresso_dialin_log', JSON.stringify(logs));
+  renderDialinTable();
+}
+
+function clearDialinLog() {
+  localStorage.removeItem('espresso_dialin_log');
+  renderDialinTable();
+}
+
+function exportDialinLog() {
+  const blob = new Blob([JSON.stringify(getDialinLog(), null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `espresso_dialin_${Date.now()}.json`;
+  a.click();
+}
+
 // Init
 (function init() {
   applyTheme(getTheme(), false);
@@ -2020,6 +2944,8 @@ async function startConnTest() {
   renderProfileSelectors();
   renderStepTable();
   renderSoeTable();
+  renderDialinTable();
+  syncAutoSurveyBtn();
   refreshCustomSelects();
   updateFullscreenBtn();
   window.addEventListener('resize', resizeChart);

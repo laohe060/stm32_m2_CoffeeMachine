@@ -23,6 +23,9 @@ constexpr uint32_t SIM_INTERVAL_MS = 40;  // 25 Hz (2 ticks of 20 ms)
 constexpr int MAX_PROFILES = 10;
 constexpr int MAX_RECIPE_STEPS = 15;
 constexpr const char* PROFILES_PATH = "/profiles.json";
+constexpr const char* HIST_INDEX_PATH = "/hist_index.json";
+constexpr int HIST_MAX_PER_CAT = 10;
+constexpr size_t HIST_MIN_FREE_BYTES = 184320;  // Reserve 180 KB for /stm32_fw.bin & /shot_active.csv
 
 // ============================================================================
 // Telemetry State (20 Hz frame from STM32 or Simulator)

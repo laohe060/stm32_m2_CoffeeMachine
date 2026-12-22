@@ -10,9 +10,12 @@ Deduplicates uploads by SHA-256 hash stored in <DATA_DIR>/.sha256_index
 and returns HTTP 409 when the exact same payload was already archived.
 """
 import hashlib
+import json
 import os
+import re
+import socket
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("ESPRESSO_PORT", "8091"))
 DATA_DIR = os.environ.get("ESPRESSO_DATA_DIR", "/data/coffee")
@@ -45,18 +48,66 @@ def record_hash(digest):
 SEEN_HASHES = load_seen_hashes()
 
 
+class ReusableThreadingServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 class Handler(BaseHTTPRequestHandler):
-    def _reply(self, code, text):
-        raw = text.encode("utf-8")
+    def _send_cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Espresso-Type, X-Espresso-Name, X-Espresso-Size")
+        self.send_header("Access-Control-Expose-Headers", "X-Espresso-Filename")
+
+    def _reply(self, code, text, content_type="text/plain; charset=utf-8", extra_headers=None):
+        raw = text.encode("utf-8") if isinstance(text, str) else text
         self.send_response(code)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self._send_cors()
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(raw)))
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(raw)
 
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._send_cors()
+        self.end_headers()
+
     def do_GET(self):
+        shots_dir = os.path.join(DATA_DIR, "shots")
         if self.path == "/health":
             self._reply(200, "OK")
+        elif self.path == "/shots/list":
+            os.makedirs(shots_dir, exist_ok=True)
+            files = [f for f in os.listdir(shots_dir) if f.endswith(".csv")]
+            files.sort(key=lambda fn: os.path.getmtime(os.path.join(shots_dir, fn)), reverse=True)
+            self._reply(200, json.dumps(files[:10]), "application/json; charset=utf-8")
+        elif self.path == "/shots/latest":
+            os.makedirs(shots_dir, exist_ok=True)
+            files = [f for f in os.listdir(shots_dir) if f.endswith(".csv")]
+            if not files:
+                self._reply(404, "No shots found")
+                return
+            latest = max(files, key=lambda fn: os.path.getmtime(os.path.join(shots_dir, fn)))
+            with open(os.path.join(shots_dir, latest), "rb") as f:
+                data = f.read()
+            self._reply(200, data, "text/csv; charset=utf-8", {"X-Espresso-Filename": latest})
+        elif self.path.startswith("/shots/"):
+            fname = self.path[len("/shots/"):].split("?", 1)[0]
+            if not re.fullmatch(r"[A-Za-z0-9._-]+\.csv", fname):
+                self._reply(400, "Invalid filename")
+                return
+            fpath = os.path.join(shots_dir, fname)
+            if not os.path.isfile(fpath):
+                self._reply(404, "Shot not found")
+                return
+            with open(fpath, "rb") as f:
+                data = f.read()
+            self._reply(200, data, "text/csv; charset=utf-8", {"X-Espresso-Filename": fname})
         else:
             self._reply(404, "Not found")
 
@@ -96,6 +147,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    socket.setdefaulttimeout(10)
     os.makedirs(DATA_DIR, exist_ok=True)
     print(f"[NAS] Listening on 0.0.0.0:{PORT}, storing under {DATA_DIR}", flush=True)
-    HTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    ReusableThreadingServer(("0.0.0.0", PORT), Handler).serve_forever()

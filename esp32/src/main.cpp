@@ -54,6 +54,11 @@ bool g_shotRecording = false;
 uint32_t g_shotMaxBrewMs = 0;
 float    g_shotMaxPress = 0.0f;
 uint32_t g_shotHpFrames = 0;
+uint32_t g_shotTotalFrames = 0;
+uint32_t g_shotOpvFrames = 0;
+uint32_t g_shotHighPFrames = 0;
+uint32_t g_shotLowFlowHighPFrames = 0;
+int      g_shotLastTrip = 0;
 uint32_t g_lastRetryUploadMs = 0;
 uint32_t g_wifiDownSinceMs = 0;
 uint32_t g_lastWifiReconnectMs = 0;
@@ -101,7 +106,7 @@ void broadcastTelemetry(const TelemetryFrame& tf) {
     wsServer.broadcastTXT(out);
 }
 
-bool uploadFileToNas(const String& path, const char* contentType, const char* espressoType) {
+bool uploadFileToNas(const String& path, const char* contentType, const char* espressoType, bool removeOnOk = true) {
     if (WiFi.status() != WL_CONNECTED || cfgNasUp.length() == 0) {
         return false;
     }
@@ -127,8 +132,10 @@ bool uploadFileToNas(const String& path, const char* contentType, const char* es
     f.close();
 
     if ((code >= 200 && code < 300) || code == 409) {
-        LittleFS.remove(path);
-        Serial.printf("[NAS] %s & removed %s (%s, HTTP %d)\n",
+        if (removeOnOk) {
+            LittleFS.remove(path);
+        }
+        Serial.printf("[NAS] %s %s (%s, HTTP %d)\n",
                       code == 409 ? "Duplicate skipped" : "Uploaded",
                       path.c_str(), espressoType, code);
         return true;
@@ -137,9 +144,124 @@ bool uploadFileToNas(const String& path, const char* contentType, const char* es
     return false;
 }
 
+bool loadHistIndex(JsonDocument& doc) {
+    if (LittleFS.exists(HIST_INDEX_PATH)) {
+        File f = LittleFS.open(HIST_INDEX_PATH, FILE_READ);
+        if (f) {
+            DeserializationError err = deserializeJson(doc, f);
+            f.close();
+            if (!err && doc["items"].is<JsonArray>()) {
+                if (!doc["nextId"].is<uint32_t>()) doc["nextId"] = 1;
+                return true;
+            }
+        }
+    }
+    doc.clear();
+    doc["nextId"] = 1;
+    doc["items"].to<JsonArray>();
+    return true;
+}
+
+bool saveHistIndex(const JsonDocument& doc) {
+    File f = LittleFS.open(HIST_INDEX_PATH, FILE_WRITE);
+    if (!f) return false;
+    serializeJson(doc, f);
+    f.close();
+    return true;
+}
+
+void enforceHistBucketLimit(JsonArray items, const char* cat) {
+    int count = 0;
+    for (JsonObject obj : items) {
+        if (strcmp(obj["cat"] | "", cat) == 0) count++;
+    }
+    while (count > HIST_MAX_PER_CAT) {
+        int oldestIdx = -1;
+        uint32_t oldestId = UINT32_MAX;
+        for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+            JsonObject obj = items[i];
+            if (strcmp(obj["cat"] | "", cat) == 0) {
+                uint32_t id = obj["id"] | 0u;
+                if (id < oldestId) {
+                    oldestId = id;
+                    oldestIdx = i;
+                }
+            }
+        }
+        if (oldestIdx < 0) break;
+        String rmPath = items[oldestIdx]["file"] | "";
+        if (rmPath.length() > 0) LittleFS.remove(rmPath);
+        items.remove(oldestIdx);
+        count--;
+    }
+}
+
+void ensureHistFreeSpace(JsonArray items) {
+    while ((LittleFS.totalBytes() - LittleFS.usedBytes()) < HIST_MIN_FREE_BYTES && items.size() > 0) {
+        int victimIdx = -1;
+        uint32_t victimId = UINT32_MAX;
+        // Prefer evicting oldest 'other' before 'normal'
+        for (int pass = 0; pass < 2 && victimIdx < 0; ++pass) {
+            const char* targetCat = (pass == 0) ? "other" : "normal";
+            for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+                JsonObject obj = items[i];
+                if (strcmp(obj["cat"] | "", targetCat) == 0) {
+                    uint32_t id = obj["id"] | 0u;
+                    if (id < victimId) {
+                        victimId = id;
+                        victimIdx = i;
+                    }
+                }
+            }
+        }
+        if (victimIdx < 0) victimIdx = 0;
+        String rmPath = items[victimIdx]["file"] | "";
+        if (rmPath.length() > 0) LittleFS.remove(rmPath);
+        items.remove(victimIdx);
+    }
+}
+
+bool uploadHistItemToNas(uint32_t targetId) {
+    JsonDocument doc;
+    loadHistIndex(doc);
+    JsonArray items = doc["items"].as<JsonArray>();
+    for (JsonObject obj : items) {
+        if ((obj["id"] | 0u) == targetId) {
+            String fpath = obj["file"] | "";
+            if (fpath.length() == 0 || !LittleFS.exists(fpath)) return false;
+            if (uploadFileToNas(fpath, "text/csv", "shot", false)) {
+                obj["uploaded"] = 1;
+                saveHistIndex(doc);
+                return true;
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
 void retryPendingShots() {
     if (g_tf.isBrewing != 0 || g_shotRecording) return;
     if (WiFi.status() != WL_CONNECTED || cfgNasUp.length() == 0) return;
+
+    // 1. Check indexed normal history items not yet uploaded
+    JsonDocument doc;
+    loadHistIndex(doc);
+    JsonArray items = doc["items"].as<JsonArray>();
+    for (JsonObject obj : items) {
+        if (strcmp(obj["cat"] | "", "normal") == 0 && (obj["uploaded"] | 0) == 0) {
+            String fpath = obj["file"] | "";
+            if (fpath.length() > 0 && LittleFS.exists(fpath)) {
+                if (uploadFileToNas(fpath, "text/csv", "shot", false)) {
+                    obj["uploaded"] = 1;
+                    saveHistIndex(doc);
+                }
+                return;  // One upload per cycle
+            }
+        }
+    }
+
+    // 2. Legacy /shot_*.csv and /fault_*.json fallback
     File root = LittleFS.open("/");
     if (!root || !root.isDirectory()) return;
 
@@ -149,11 +271,11 @@ void retryPendingShots() {
         if (!name.startsWith("/")) name = "/" + name;
         file.close();
         if (name != "/shot_active.csv" && name.startsWith("/shot_") && name.endsWith(".csv")) {
-            uploadFileToNas(name, "text/csv", "shot");
-            break;  // Upload one per cycle to avoid blocking 20Hz loop
+            uploadFileToNas(name, "text/csv", "shot", true);
+            break;
         }
         if (name.startsWith("/fault_") && name.endsWith(".json")) {
-            uploadFileToNas(name, "application/json", "fault");
+            uploadFileToNas(name, "application/json", "fault", true);
             break;
         }
         file = root.openNextFile();
@@ -166,6 +288,11 @@ void handleShotRecording(const TelemetryFrame& tf) {
         g_shotMaxBrewMs = 0;
         g_shotMaxPress = 0.0f;
         g_shotHpFrames = 0;
+        g_shotTotalFrames = 0;
+        g_shotOpvFrames = 0;
+        g_shotHighPFrames = 0;
+        g_shotLowFlowHighPFrames = 0;
+        g_shotLastTrip = 0;
         if (g_shotFile) {
             g_shotFile.println("t,p,f,rpm,trpm,v,va,b,s,e,m");
             g_shotRecording = true;
@@ -177,6 +304,13 @@ void handleShotRecording(const TelemetryFrame& tf) {
         if (tf.brewMs > g_shotMaxBrewMs) g_shotMaxBrewMs = tf.brewMs;
         if (tf.press > g_shotMaxPress) g_shotMaxPress = tf.press;
         if (tf.press >= SHOT_HP_THRESHOLD_BAR) g_shotHpFrames++;
+        g_shotTotalFrames++;
+        if (tf.arbMode == 1 || tf.press >= 8.5f) g_shotOpvFrames++;
+        if (tf.press >= 8.5f) {
+            g_shotHighPFrames++;
+            if (tf.targetFlow <= 1.8f) g_shotLowFlowHighPFrames++;
+        }
+        if (tf.trip != 0) g_shotLastTrip = tf.trip;
 
         g_shotFile.printf("%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%.2f,%d,%d,%d,%d\n",
                           static_cast<unsigned long>(tf.brewMs),
@@ -188,24 +322,70 @@ void handleShotRecording(const TelemetryFrame& tf) {
         if (g_shotFile) g_shotFile.close();
         g_shotRecording = false;
 
-        bool isExtraction = (g_shotMaxBrewMs >= SHOT_MIN_DURATION_MS &&
-                             g_shotMaxPress >= SHOT_MIN_PEAK_PRESS &&
-                             g_shotHpFrames >= SHOT_MIN_HP_FRAMES);
-        String summary = "dur=" + String(g_shotMaxBrewMs / 1000.0f, 1) +
-                         "s, maxP=" + String(g_shotMaxPress, 2) +
-                         "B, hpFrames=" + String(g_shotHpFrames);
-        if (isExtraction) {
-            String archived = "/shot_" + String(millis()) + ".csv";
-            LittleFS.rename("/shot_active.csv", archived);
-            String msg = "[SHOT] Accepted (" + summary + "): " + archived;
-            Serial.println(msg);
-            broadcastInfo(msg);
-            uploadFileToNas(archived, "text/csv", "shot");
-        } else {
+        if (g_shotMaxBrewMs < 1500 || g_shotTotalFrames < 10) {
             LittleFS.remove("/shot_active.csv");
-            String msg = "[SHOT] Discarded non-extraction (" + summary + ")";
-            Serial.println(msg);
-            broadcastInfo(msg);
+            Serial.println("[SHOT] Discarded micro tap (<1.5s)");
+            g_prevBrewing = tf.isBrewing;
+            return;
+        }
+
+        int highPPct = g_shotTotalFrames > 0 ? static_cast<int>((g_shotHighPFrames * 100u) / g_shotTotalFrames) : 0;
+        int opvPct = g_shotTotalFrames > 0 ? static_cast<int>((g_shotOpvFrames * 100u) / g_shotTotalFrames) : 0;
+
+        const char* cat = "normal";
+        const char* reason = "ok";
+        if (g_shotLastTrip != 0) {
+            cat = "other";
+            reason = "fault";
+        } else if (g_shotMaxBrewMs < SHOT_MIN_DURATION_MS) {
+            cat = "other";
+            reason = "short";
+        } else if (g_shotMaxPress < SHOT_MIN_PEAK_PRESS || g_shotHpFrames < SHOT_MIN_HP_FRAMES) {
+            cat = "other";
+            reason = "low_p";
+        } else if (highPPct > 45 && g_shotLowFlowHighPFrames >= 10) {
+            cat = "other";
+            reason = "blind_suspect";
+        }
+
+        JsonDocument doc;
+        loadHistIndex(doc);
+        JsonArray items = doc["items"].as<JsonArray>();
+        uint32_t id = doc["nextId"] | 1u;
+        doc["nextId"] = id + 1;
+
+        ensureHistFreeSpace(items);
+        String archived = "/h_" + String(id) + ".csv";
+        if (!LittleFS.rename("/shot_active.csv", archived)) {
+            LittleFS.remove("/shot_active.csv");
+            Serial.println("[HIST] Failed to rename /shot_active.csv");
+            g_prevBrewing = tf.isBrewing;
+            return;
+        }
+
+        JsonObject entry = items.add<JsonObject>();
+        entry["id"] = id;
+        entry["cat"] = cat;
+        entry["file"] = archived;
+        entry["durMs"] = g_shotMaxBrewMs;
+        entry["maxP"] = serialized(String(g_shotMaxPress, 2));
+        entry["frames"] = g_shotTotalFrames;
+        entry["opvPct"] = opvPct;
+        entry["trip"] = g_shotLastTrip;
+        entry["uploaded"] = 0;
+        entry["reason"] = reason;
+
+        enforceHistBucketLimit(items, cat);
+        ensureHistFreeSpace(items);
+        saveHistIndex(doc);
+
+        String msg = "[HIST] Saved #" + String(id) + " (" + String(cat) + "/" + String(reason) +
+                     ", dur=" + String(g_shotMaxBrewMs / 1000.0f, 1) + "s, maxP=" + String(g_shotMaxPress, 2) + "B)";
+        Serial.println(msg);
+        broadcastInfo(msg);
+
+        if (strcmp(cat, "normal") == 0) {
+            uploadHistItemToNas(id);
         }
     }
 
@@ -807,6 +987,104 @@ void setupWebAndOta() {
         if (list.length() == 0) list = "(empty)";
         sendCorsHeaders();
         server.send(200, "text/plain", list);
+    });
+
+    server.on("/api/history", HTTP_GET, []() {
+        JsonDocument doc;
+        loadHistIndex(doc);
+        doc["activeBrewing"] = g_shotRecording ? 1 : 0;
+        doc["fsFree"] = LittleFS.totalBytes() - LittleFS.usedBytes();
+        String out;
+        serializeJson(doc, out);
+        sendCorsHeaders();
+        server.send(200, "application/json", out);
+    });
+
+    server.on("/api/history/get", HTTP_GET, []() {
+        uint32_t id = static_cast<uint32_t>(server.arg("id").toInt());
+        String fpath = "/h_" + String(id) + ".csv";
+        sendCorsHeaders();
+        if (id == 0 || !LittleFS.exists(fpath)) {
+            server.send(404, "text/plain", "History not found");
+            return;
+        }
+        File f = LittleFS.open(fpath, FILE_READ);
+        if (!f) {
+            server.send(500, "text/plain", "Failed to open CSV");
+            return;
+        }
+        server.streamFile(f, "text/csv");
+        f.close();
+    });
+
+    server.on("/api/history/active", HTTP_GET, []() {
+        sendCorsHeaders();
+        if (g_shotRecording && g_shotFile) {
+            g_shotFile.flush();
+        }
+        if (!LittleFS.exists("/shot_active.csv")) {
+            server.send(404, "text/plain", "No active shot");
+            return;
+        }
+        File f = LittleFS.open("/shot_active.csv", FILE_READ);
+        if (!f) {
+            server.send(500, "text/plain", "Failed to open active CSV");
+            return;
+        }
+        server.streamFile(f, "text/csv");
+        f.close();
+    });
+
+    server.on("/api/history/tag", HTTP_POST, []() {
+        uint32_t id = static_cast<uint32_t>(server.arg("id").toInt());
+        String cat = server.arg("cat");
+        sendCorsHeaders();
+        if (id == 0 || (cat != "normal" && cat != "other")) {
+            server.send(400, "application/json", "{\"ok\":0,\"msg\":\"Invalid id or cat\"}");
+            return;
+        }
+        JsonDocument doc;
+        loadHistIndex(doc);
+        JsonArray items = doc["items"].as<JsonArray>();
+        bool found = false;
+        for (JsonObject obj : items) {
+            if ((obj["id"] | 0u) == id) {
+                obj["cat"] = cat;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            server.send(404, "application/json", "{\"ok\":0,\"msg\":\"Not found\"}");
+            return;
+        }
+        enforceHistBucketLimit(items, cat.c_str());
+        saveHistIndex(doc);
+        server.send(200, "application/json", "{\"ok\":1}");
+    });
+
+    server.on("/api/history/del", HTTP_POST, []() {
+        uint32_t id = static_cast<uint32_t>(server.arg("id").toInt());
+        sendCorsHeaders();
+        JsonDocument doc;
+        loadHistIndex(doc);
+        JsonArray items = doc["items"].as<JsonArray>();
+        bool removed = false;
+        for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+            if ((items[i]["id"] | 0u) == id) {
+                String fpath = items[i]["file"] | "";
+                if (fpath.length() > 0) LittleFS.remove(fpath);
+                items.remove(i);
+                removed = true;
+                break;
+            }
+        }
+        if (!removed) {
+            server.send(404, "application/json", "{\"ok\":0,\"msg\":\"Not found\"}");
+            return;
+        }
+        saveHistIndex(doc);
+        server.send(200, "application/json", "{\"ok\":1}");
     });
 
     server.on("/api/stm32_flash", HTTP_POST, []() {
