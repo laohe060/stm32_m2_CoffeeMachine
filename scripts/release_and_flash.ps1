@@ -9,16 +9,28 @@ param(
     [string]$NasShare = "\\192.168.6.242\nasdata\fw",
     [string]$NasHttp = "http://192.168.6.242:8090",
     [string]$EspIp = "192.168.6.108",
+    [string]$Proxy = "",
     [switch]$SkipTagPush
 )
 
 $ErrorActionPreference = "Stop"
 
+$gitProxyArgs = @()
+$webProxyParams = @{}
+if ($Proxy -and $Proxy.Trim().Length -gt 0) {
+    $gitProxyArgs = @("-c", "http.proxy=$Proxy", "-c", "https.proxy=$Proxy")
+    $webProxyParams = @{ Proxy = $Proxy }
+    Write-Host "[CFG] Using proxy: $Proxy" -ForegroundColor DarkGray
+}
+
 if (-not $SkipTagPush) {
     Write-Host "[1/5] Pushing main and tag $Tag..." -ForegroundColor Cyan
-    git push origin main
-    git tag $Tag
-    git push origin $Tag
+    & git @gitProxyArgs push origin main
+    if ($LASTEXITCODE -ne 0) { throw "git push origin main failed (exit $LASTEXITCODE)" }
+    & git tag $Tag
+    if ($LASTEXITCODE -ne 0) { throw "git tag $Tag failed (exit $LASTEXITCODE)" }
+    & git @gitProxyArgs push origin $Tag
+    if ($LASTEXITCODE -ne 0) { throw "git push origin $Tag failed (exit $LASTEXITCODE)" }
 } else {
     Write-Host "[1/5] Skipping git tag push (using existing release $Tag)..." -ForegroundColor Yellow
 }
@@ -28,7 +40,7 @@ $relApi = "https://api.github.com/repos/$Repo/releases/tags/$Tag"
 $rel = $null
 for ($i = 0; $i -lt 30; $i++) {
     try {
-        $rel = Invoke-RestMethod -Uri $relApi -TimeoutSec 10
+        $rel = Invoke-RestMethod -Uri $relApi -TimeoutSec 10 @webProxyParams
         if ($rel -and $rel.assets.Count -gt 0) { break }
     } catch {
         Write-Host "  Waiting for release ($($i + 1)/30)..."
@@ -46,7 +58,7 @@ foreach ($name in $filesToGet) {
     $dlUrl = "https://github.com/$Repo/releases/download/$Tag/$name"
     $dest = Join-Path $NasShare $name
     Write-Host "  GET $dlUrl -> $dest"
-    Invoke-WebRequest -Uri $dlUrl -OutFile $dest -TimeoutSec 60
+    Invoke-WebRequest -Uri $dlUrl -OutFile $dest -TimeoutSec 60 @webProxyParams
     $httpUrl = "$NasHttp/$name"
     curl.exe -fsSI --max-time 5 $httpUrl | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "NAS HTTP check failed for $httpUrl" }

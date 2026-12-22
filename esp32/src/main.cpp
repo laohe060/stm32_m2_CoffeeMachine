@@ -110,7 +110,7 @@ bool uploadFileToNas(const String& path, const char* contentType, const char* es
     if (fname.startsWith("/")) fname = fname.substring(1);
 
     HTTPClient http;
-    http.setTimeout(3000);
+    http.setTimeout(8000);
     if (!http.begin(cfgNasUp)) {
         f.close();
         return false;
@@ -118,13 +118,16 @@ bool uploadFileToNas(const String& path, const char* contentType, const char* es
     http.addHeader("Content-Type", contentType);
     http.addHeader("X-Espresso-Type", espressoType);
     http.addHeader("X-Espresso-Name", fname);
+    http.addHeader("X-Espresso-Size", String(fsize));
     int code = http.sendRequest("POST", &f, fsize);
     http.end();
     f.close();
 
-    if (code >= 200 && code < 300) {
+    if ((code >= 200 && code < 300) || code == 409) {
         LittleFS.remove(path);
-        Serial.printf("[NAS] Uploaded & removed %s (%s, HTTP %d)\n", path.c_str(), espressoType, code);
+        Serial.printf("[NAS] %s & removed %s (%s, HTTP %d)\n",
+                      code == 409 ? "Duplicate skipped" : "Uploaded",
+                      path.c_str(), espressoType, code);
         return true;
     }
     Serial.printf("[NAS] Upload failed %s (%s, HTTP %d)\n", path.c_str(), espressoType, code);
@@ -386,8 +389,9 @@ bool sendStm32CmdWaitAck(const char* cmd, const char* expectedAck, uint32_t time
                         Serial.printf("[PROF] STM32 rejected '%s': %s\n", cmd, rxLine.c_str());
                         return false;
                     }
+                    handleEventLine(rxLine);
                     rxLine = "";
-                } else if (c != '\r' && rxLine.length() < 160) {
+                } else if (c != '\r' && rxLine.length() < 220) {
                     rxLine += c;
                 }
             }
