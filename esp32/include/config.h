@@ -18,7 +18,7 @@ constexpr const char* AP_FALLBACK_SSID = "Espresso-C3-Setup";
 constexpr const char* AP_FALLBACK_PASS = "espressoc3";
 constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 12000;
 constexpr uint32_t ROLLBACK_CONFIRM_DELAY_MS = 10000;
-constexpr uint32_t SIM_INTERVAL_MS = 50;  // 20 Hz
+constexpr uint32_t SIM_INTERVAL_MS = 40;  // 25 Hz (2 ticks of 20 ms)
 
 constexpr int MAX_PROFILES = 10;
 constexpr int MAX_RECIPE_STEPS = 15;

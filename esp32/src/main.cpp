@@ -61,7 +61,7 @@ uint32_t g_lastNasOtaCheckMs = 0;
 constexpr uint32_t SHOT_MIN_DURATION_MS  = 10000;  // >= 10s
 constexpr float    SHOT_MIN_PEAK_PRESS   = 3.0f;   // >= 3.0 Bar peak
 constexpr float    SHOT_HP_THRESHOLD_BAR = 3.0f;   // sustained pressure threshold
-constexpr uint32_t SHOT_MIN_HP_FRAMES    = 10;     // >= 10 frames at >= 3.0 Bar
+constexpr uint32_t SHOT_MIN_HP_FRAMES    = 25;     // >= 25 frames at >= 3.0 Bar (~1.0s @ 25Hz)
 
 void sendCorsHeaders() {
     server.sendHeader("Access-Control-Allow-Origin", "*");
@@ -832,7 +832,7 @@ void printCliHelp() {
     Serial.println("  wifi <ssid> <pw>  - Save Wi-Fi credentials to NVS and reboot");
     Serial.println("  nas <up> [ver]    - Save NAS upload URL and optional version JSON URL");
     Serial.println("  txpwr <dBm>       - Set WiFi TX power (8.5|11|13|15|17|19.5)");
-    Serial.println("  sim on|off        - Toggle built-in 20 Hz telemetry simulator");
+    Serial.println("  sim on|off        - Toggle built-in 25 Hz telemetry simulator");
     Serial.println("  shots             - List LittleFS recorded/pending shot files");
     Serial.println("  reboot            - Restart ESP32-C3");
 }
@@ -902,7 +902,7 @@ void processCliLine(String line) {
     } else if (line == "sim on") {
         g_simEnabled = true;
         g_simStartMs = millis();
-        broadcastInfo("Simulator ON (20 Hz)");
+        broadcastInfo("Simulator ON (25 Hz)");
         Serial.println("Simulator ON");
     } else if (line == "sim off") {
         g_simEnabled = false;

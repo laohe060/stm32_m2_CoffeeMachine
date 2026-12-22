@@ -224,7 +224,7 @@
           <button id="btnStop" class="danger" onclick="sendCmd('B0')">急停/停止 (B0)</button>
           <button id="btnFlushOn" class="primary" onclick="sendCmd('W1')">冲洗 2.0ml/s (W1)</button>
           <button id="btnFlushOff" onclick="sendCmd('W0')">停冲洗 (W0)</button>
-          <button id="btnSim" onclick="toggleSim()">20Hz 仿真</button>
+          <button id="btnSim" onclick="toggleSim()">25Hz 仿真</button>
           <select id="quickProf" onchange="switchProfileCmd(this.value)" style="min-height:48px;"></select>
           <button onclick="sendCmd('S')">查状态 (S)</button>
         </div>
@@ -528,7 +528,7 @@ function toggleSmooth() {
   smoothEnabled = !smoothEnabled;
   const b = document.getElementById('btnSmooth');
   b.classList.toggle('on', smoothEnabled);
-  b.textContent = smoothEnabled ? '平滑插值: 开' : '平滑插值: 关 (原始20Hz)';
+  b.textContent = smoothEnabled ? '平滑插值: 开' : '平滑插值: 关 (原始25Hz)';
 }
 
 function clearTrace() {
@@ -688,10 +688,10 @@ function drawMainChart(now) {
   const pw = w - padL - padR, ph = h - padT - padB;
   const totalMs = getActiveTotalMs();
 
-  // Compute interpolated tip frame (does NOT modify raw 20Hz trace array)
+  // Compute interpolated tip frame (does NOT modify raw 25Hz trace array)
   let tip = null;
   if (latestFrame && smoothEnabled && prevFrame && latestFrame.t > prevFrame.t) {
-    const a = Math.max(0, Math.min(1, (now - latestRecvTs) / 50));
+    const a = Math.max(0, Math.min(1, (now - latestRecvTs) / 40));
     tip = {
       t: prevFrame.t + (latestFrame.t - prevFrame.t) * a,
       p: prevFrame.p + (latestFrame.p - prevFrame.p) * a,
@@ -735,7 +735,7 @@ function drawMainChart(now) {
     }
     ctx.stroke();
 
-    // Draw raw discrete 20Hz dots when smoothing is OFF
+    // Draw raw discrete 25Hz dots when smoothing is OFF
     if (!smoothEnabled && !dashed) {
       ctx.fillStyle = color;
       for (let i = Math.max(0, trace.length - 80); i < trace.length; i++) {

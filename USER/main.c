@@ -222,10 +222,25 @@ float g_SpeedIntegral = 0.0f;
 float g_PressIntegral = 0.0f;
 
 /* 测速与滤波 */
+typedef struct {
+    u32   brewMs;
+    float press;
+    float targetFlow;
+    float rpm;
+    float targetRpm;
+    float vCmd;
+    float vAct;
+    u8    isBrewing;
+    u8    step;
+    u8    trip;
+} TelemetrySnap_t;
+
 volatile u16 g_Capture_Val = 0; 
 volatile u16 g_LastRawCap = 0;
 volatile u32 g_CapIrqCnt = 0;
 volatile u8  g_Capture_Flag = 0;
+static volatile TelemetrySnap_t g_TelemetrySnap;
+static volatile u8 g_TelemetryPending = 0;
 float g_InstantRPM = 0.0f;
 float g_PressBuffer[PRESS_BUF_SIZE];
 u8    g_PressIdx = 0;
@@ -279,7 +294,6 @@ const CalibrationPoint_t TABLE_2_5[12] = {
 /* ================= 6. 主函数 (前台异步非阻塞调度) ================= */
 int main(void)
 {
-    u32 last_csv_time = 0;
     u32 last_lcd_time = 0;
     u8  pe4_down = 0;
     u8  pe4_long_handled = 0;
@@ -376,29 +390,41 @@ int main(void)
             Emit_Fault_Snapshot();
         }
 
-        /* 50ms 异步打印遥测数据帧 (20Hz)，末尾追加实际钳位电压 v_act */
-        if (g_SystemTimeMs - last_csv_time >= 50) {
+        /* 锁相每 2 拍 20ms 硬控制 (40ms / 25Hz) 异步打印遥测数据帧，末尾追加实际钳位电压 v_act */
+        if (g_TelemetryPending) {
+            TelemetrySnap_t snap;
             char tx_buf[140];
-            float v_act;
 
-            last_csv_time = g_SystemTimeMs;
-            v_act = Clamp_DAC_Volt(g_VoltActual);
+            __disable_irq();
+            snap.brewMs     = g_TelemetrySnap.brewMs;
+            snap.press      = g_TelemetrySnap.press;
+            snap.targetFlow = g_TelemetrySnap.targetFlow;
+            snap.rpm        = g_TelemetrySnap.rpm;
+            snap.targetRpm  = g_TelemetrySnap.targetRpm;
+            snap.vCmd       = g_TelemetrySnap.vCmd;
+            snap.vAct       = g_TelemetrySnap.vAct;
+            snap.isBrewing  = g_TelemetrySnap.isBrewing;
+            snap.step       = g_TelemetrySnap.step;
+            snap.trip       = g_TelemetrySnap.trip;
+            g_TelemetryPending = 0;
+            __enable_irq();
+
             sprintf(tx_buf, "D,%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%d,%d,%d,%.2f",
-                    (unsigned long)g_TotalBrewTimeMs,
-                    g_CurrentPress,
-                    g_TargetFlow,
-                    g_CurrentRPM,
-                    g_FinalTargetRPM,
-                    g_OutputVolt,
-                    (int)g_IsBrewing,
-                    (int)g_CurrentStep,
-                    (int)g_TripReason,
-                    v_act);
+                    (unsigned long)snap.brewMs,
+                    snap.press,
+                    snap.targetFlow,
+                    snap.rpm,
+                    snap.targetRpm,
+                    snap.vCmd,
+                    (int)snap.isBrewing,
+                    (int)snap.step,
+                    (int)snap.trip,
+                    snap.vAct);
             Print_With_Xor(tx_buf);
         }
 
-        /* 250ms 异步刷新极简兜底 LCD (4Hz)，保证主循环 20Hz 遥测不被拖慢 */
-        if (g_SystemTimeMs - last_lcd_time >= 250) {
+        /* 40ms 异步轮询 LCD：每次最多只画 1 个脏行 (~15ms)，绝不阻塞 40ms/25Hz 遥测 */
+        if (!g_TelemetryPending && (g_SystemTimeMs - last_lcd_time >= 40)) {
             last_lcd_time = g_SystemTimeMs;
             Update_LCD_Status(); 
         }
@@ -590,6 +616,7 @@ void Apply_Volt_Slew(void) {
 /* ★ TIM4 中断服务：每 1ms 累加系统时钟，每 20ms 触发一次控制核心 ★ */
 void TIM4_IRQHandler(void) {
     static u8 tick_20ms = 0;
+    static u8 telemetry_div = 0;
     
     if(TIM_GetITStatus(TIM4, TIM_IT_Update) != RESET) {
         g_SystemTimeMs++;
@@ -613,7 +640,24 @@ void TIM4_IRQHandler(void) {
         tick_20ms++;
         if (tick_20ms >= 20) {
             tick_20ms = 0;
-            Execute_Control_Core_20ms(); 
+            Execute_Control_Core_20ms();
+
+            /* 严格锁相每 2 拍 (40ms / 25Hz) 抓取同一拍原子快照，严禁在 ISR 内 printf */
+            telemetry_div++;
+            if (telemetry_div >= 2) {
+                telemetry_div = 0;
+                g_TelemetrySnap.brewMs     = g_TotalBrewTimeMs;
+                g_TelemetrySnap.press      = g_CurrentPress;
+                g_TelemetrySnap.targetFlow = g_TargetFlow;
+                g_TelemetrySnap.rpm        = g_CurrentRPM;
+                g_TelemetrySnap.targetRpm  = g_FinalTargetRPM;
+                g_TelemetrySnap.vCmd       = g_OutputVolt;
+                g_TelemetrySnap.vAct       = Clamp_DAC_Volt(g_VoltActual);
+                g_TelemetrySnap.isBrewing  = g_IsBrewing;
+                g_TelemetrySnap.step       = g_CurrentStep;
+                g_TelemetrySnap.trip       = (u8)g_TripReason;
+                g_TelemetryPending = 1;
+            }
         }
 
         TIM_ClearITPendingBit(TIM4, TIM_IT_Update);
@@ -1141,59 +1185,64 @@ void Draw_UI_Static(void) {
 
 static char g_LcdPrevText[15][48];
 static u16  g_LcdPrevColor[15];
+static u8   g_LcdRowCursor = 0;
 
-static void LCD_DrawLineCached(u8 slot, u16 x, u16 y, u16 color, const char *text) {
+static void LCD_StageLine(u8 slot, u16 x, u16 y, u16 color, const char *text,
+                          char rows[15][48], u16 colors[15], u16 xs[15], u16 ys[15], u8 valid[15]) {
     if(slot >= 15) return;
-    if(g_LcdPrevColor[slot] == color && strcmp(g_LcdPrevText[slot], text) == 0) {
-        return;
-    }
-    strncpy(g_LcdPrevText[slot], text, 47);
-    g_LcdPrevText[slot][47] = '\0';
-    g_LcdPrevColor[slot] = color;
-    POINT_COLOR = color;
-    BACK_COLOR = WHITE;
-    LCD_ShowString(x, y, 440, 24, 24, (u8*)text);
+    strncpy(rows[slot], text, 47);
+    rows[slot][47] = '\0';
+    colors[slot] = color;
+    xs[slot] = x;
+    ys[slot] = y;
+    valid[slot] = 1;
 }
 
 void Update_LCD_Status(void) {
     char buf[48];
-    u8 is_fault;
-    u8 i, start, pos, show_n;
+    char rows[15][48];
+    u16  colors[15];
+    u16  xs[15];
+    u16  ys[15];
+    u8   valid[15];
+    u16  state_color;
+    u8   is_fault, i, k, slot, start, pos, show_n;
 
+    memset(valid, 0, sizeof(valid));
     is_fault = (u8)(g_UiState == UI_STATE_FAULT_LATCHED ? 1 : 0);
     if(g_LcdModeDirty || g_LastLcdFaultMode != is_fault) {
         g_LcdModeDirty = 0;
         g_LastLcdFaultMode = is_fault;
         memset(g_LcdPrevText, 0, sizeof(g_LcdPrevText));
         memset(g_LcdPrevColor, 0, sizeof(g_LcdPrevColor));
+        g_LcdRowCursor = 0;
         Draw_UI_Static();
     }
 
     if(is_fault) {
         sprintf(buf, "FAULT: %-20s", Trip_Name(g_TripReason));
-        LCD_DrawLineCached(0, 20, 72, RED, buf);
+        LCD_StageLine(0, 20, 72, RED, buf, rows, colors, xs, ys, valid);
 
         sprintf(buf, "NOW P:%5.2fB %s", g_CurrentPress,
                 (g_CurrentPress < FAULT_CLEAR_BAR) ? "[OK ACK]" : "[WAIT <0.5]");
-        LCD_DrawLineCached(1, 20, 118, RED, buf);
+        LCD_StageLine(1, 20, 118, RED, buf, rows, colors, xs, ys, valid);
 
         sprintf(buf, "SNAP P:%5.2fB RPM:%4.0f/%4.0f",
                 g_FaultSnap.press, g_FaultSnap.rpm, g_FaultSnap.targetRpm);
-        LCD_DrawLineCached(2, 20, 178, BLACK, buf);
+        LCD_StageLine(2, 20, 178, BLACK, buf, rows, colors, xs, ys, valid);
 
         sprintf(buf, "VA:%4.2fV VC:%4.2fV HB:%4.0f ",
                 g_FaultSnap.vAct, g_FaultSnap.vCmd, g_FaultSnap.heatBucket);
-        LCD_DrawLineCached(3, 20, 218, BLACK, buf);
+        LCD_StageLine(3, 20, 218, BLACK, buf, rows, colors, xs, ys, valid);
 
         sprintf(buf, "DAC:%08lX C:%u N:%lu ",
                 (unsigned long)g_FaultSnap.dacCr,
                 (unsigned int)g_FaultSnap.lastCap,
                 (unsigned long)g_FaultSnap.capCnt);
-        LCD_DrawLineCached(4, 20, 258, BLACK, buf);
+        LCD_StageLine(4, 20, 258, BLACK, buf, rows, colors, xs, ys, valid);
 
-        LCD_DrawLineCached(5, 20, 300, RED, "HOLD PE4 1s OR WEB C TO CLEAR ");
+        LCD_StageLine(5, 20, 300, RED, "HOLD PE4 1s OR WEB C TO CLEAR ", rows, colors, xs, ys, valid);
     } else {
-        u16 state_color;
         if(g_UiState == UI_STATE_BREWING) {
             state_color = BLUE;
             sprintf(buf, "STATE: BREW S%-2d %-12s", (int)g_CurrentStep, g_Recipe[g_CurrentStep].name);
@@ -1204,31 +1253,32 @@ void Update_LCD_Status(void) {
             state_color = BLACK;
             strcpy(buf, "STATE: STANDBY               ");
         }
-        LCD_DrawLineCached(0, 20, 72, state_color, buf);
+        LCD_StageLine(0, 20, 72, state_color, buf, rows, colors, xs, ys, valid);
 
         sprintf(buf, "PROF[%d]: %-20s", (int)g_CurrentProfileIdx, g_ProfileName);
-        LCD_DrawLineCached(1, 20, 118, BLUE, buf);
+        LCD_StageLine(1, 20, 118, BLUE, buf, rows, colors, xs, ys, valid);
 
         sprintf(buf, "P:%5.2f Bar   F:%4.1f ml/s   ", g_CurrentPress, g_TargetFlow);
-        LCD_DrawLineCached(2, 20, 178, BLACK, buf);
+        LCD_StageLine(2, 20, 178, BLACK, buf, rows, colors, xs, ys, valid);
 
         sprintf(buf, "RPM:%4.0f/%4.0f  VA:%4.2fV     ", g_CurrentRPM, g_FinalTargetRPM, Clamp_DAC_Volt(g_VoltActual));
-        LCD_DrawLineCached(3, 20, 218, BLACK, buf);
+        LCD_StageLine(3, 20, 218, BLACK, buf, rows, colors, xs, ys, valid);
 
         sprintf(buf, "T:%5.1fs  DAC:%08lX      ",
                 (float)(g_IsFlushing ? g_FlushTimerMs : g_TotalBrewTimeMs) / 1000.0f,
                 (unsigned long)DAC->CR);
-        LCD_DrawLineCached(4, 20, 258, BLACK, buf);
+        LCD_StageLine(4, 20, 258, BLACK, buf, rows, colors, xs, ys, valid);
 
         sprintf(buf, "TACHF:%3u CAP:%5u         ", (unsigned int)g_TachFaultTimer, (unsigned int)g_LastRawCap);
-        LCD_DrawLineCached(5, 20, 298, BLACK, buf);
+        LCD_StageLine(5, 20, 298, BLACK, buf, rows, colors, xs, ys, valid);
     }
 
     /* 下半区：SOE 简报（默认最新 3 条，长按 PE4 可看最多 7 条） */
     show_n = g_ShowSoePage ? 7 : 3;
     if(show_n > g_SoeCount) show_n = g_SoeCount;
-    LCD_DrawLineCached(6, 20, 360, BLACK,
-                       g_ShowSoePage ? "SOE LOG (LAST 7):            " : "SOE LOG (LAST 3):            ");
+    LCD_StageLine(6, 20, 360, BLACK,
+                  g_ShowSoePage ? "SOE LOG (LAST 7):            " : "SOE LOG (LAST 3):            ",
+                  rows, colors, xs, ys, valid);
 
     start = (u8)((g_SoeHead + SOE_BUF_SIZE - show_n) % SOE_BUF_SIZE);
     for(i = 0; i < show_n; i++) {
@@ -1238,11 +1288,26 @@ void Update_LCD_Status(void) {
                 (int)g_SoeBuf[pos].code,
                 (unsigned long)g_SoeBuf[pos].arg,
                 (unsigned long)g_SoeBuf[pos].sysMs);
-        LCD_DrawLineCached((u8)(7 + i), 20, (u16)(396 + i * 32), BLACK, buf);
+        LCD_StageLine((u8)(7 + i), 20, (u16)(396 + i * 32), BLACK, buf, rows, colors, xs, ys, valid);
     }
 
     sprintf(buf, "MEMO: %-26s", g_CustomMemo);
-    LCD_DrawLineCached(14, 20, 710, BLACK, buf);
+    LCD_StageLine(14, 20, 710, BLACK, buf, rows, colors, xs, ys, valid);
+
+    /* 单次调用轮询并最多绘制 1 个脏行，保证 40ms/25Hz 遥测不丢拍 */
+    for(k = 0; k < 15; k++) {
+        slot = (u8)((g_LcdRowCursor + k) % 15);
+        if(!valid[slot]) continue;
+        if(g_LcdPrevColor[slot] == colors[slot] && strcmp(g_LcdPrevText[slot], rows[slot]) == 0) continue;
+        strncpy(g_LcdPrevText[slot], rows[slot], 47);
+        g_LcdPrevText[slot][47] = '\0';
+        g_LcdPrevColor[slot] = colors[slot];
+        POINT_COLOR = colors[slot];
+        BACK_COLOR = WHITE;
+        LCD_ShowString(xs[slot], ys[slot], 440, 24, 24, (u8*)rows[slot]);
+        g_LcdRowCursor = (u8)((slot + 1) % 15);
+        break;
+    }
 }
 
 /* ================= 10. 硬件初始化 ================= */
