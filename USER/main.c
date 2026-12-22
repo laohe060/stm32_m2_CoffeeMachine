@@ -1139,6 +1139,22 @@ void Draw_UI_Static(void) {
     LCD_ShowString(20, 668, 440, 24, 24, (u8*)"PE2:FLUSH PE3:BREW PE4:PROF/ACK");
 }
 
+static char g_LcdPrevText[15][48];
+static u16  g_LcdPrevColor[15];
+
+static void LCD_DrawLineCached(u8 slot, u16 x, u16 y, u16 color, const char *text) {
+    if(slot >= 15) return;
+    if(g_LcdPrevColor[slot] == color && strcmp(g_LcdPrevText[slot], text) == 0) {
+        return;
+    }
+    strncpy(g_LcdPrevText[slot], text, 47);
+    g_LcdPrevText[slot][47] = '\0';
+    g_LcdPrevColor[slot] = color;
+    POINT_COLOR = color;
+    BACK_COLOR = WHITE;
+    LCD_ShowString(x, y, 440, 24, 24, (u8*)text);
+}
+
 void Update_LCD_Status(void) {
     char buf[48];
     u8 is_fault;
@@ -1148,75 +1164,71 @@ void Update_LCD_Status(void) {
     if(g_LcdModeDirty || g_LastLcdFaultMode != is_fault) {
         g_LcdModeDirty = 0;
         g_LastLcdFaultMode = is_fault;
+        memset(g_LcdPrevText, 0, sizeof(g_LcdPrevText));
+        memset(g_LcdPrevColor, 0, sizeof(g_LcdPrevColor));
         Draw_UI_Static();
     }
 
-    BACK_COLOR = WHITE;
-
     if(is_fault) {
-        POINT_COLOR = RED;
         sprintf(buf, "FAULT: %-20s", Trip_Name(g_TripReason));
-        LCD_ShowString(20, 72, 440, 24, 24, (u8*)buf);
+        LCD_DrawLineCached(0, 20, 72, RED, buf);
 
         sprintf(buf, "NOW P:%5.2fB %s", g_CurrentPress,
                 (g_CurrentPress < FAULT_CLEAR_BAR) ? "[OK ACK]" : "[WAIT <0.5]");
-        LCD_ShowString(20, 118, 440, 24, 24, (u8*)buf);
+        LCD_DrawLineCached(1, 20, 118, RED, buf);
 
-        POINT_COLOR = BLACK;
         sprintf(buf, "SNAP P:%5.2fB RPM:%4.0f/%4.0f",
                 g_FaultSnap.press, g_FaultSnap.rpm, g_FaultSnap.targetRpm);
-        LCD_ShowString(20, 178, 440, 24, 24, (u8*)buf);
+        LCD_DrawLineCached(2, 20, 178, BLACK, buf);
 
         sprintf(buf, "VA:%4.2fV VC:%4.2fV HB:%4.0f ",
                 g_FaultSnap.vAct, g_FaultSnap.vCmd, g_FaultSnap.heatBucket);
-        LCD_ShowString(20, 218, 440, 24, 24, (u8*)buf);
+        LCD_DrawLineCached(3, 20, 218, BLACK, buf);
 
         sprintf(buf, "DAC:%08lX C:%u N:%lu ",
                 (unsigned long)g_FaultSnap.dacCr,
                 (unsigned int)g_FaultSnap.lastCap,
                 (unsigned long)g_FaultSnap.capCnt);
-        LCD_ShowString(20, 258, 440, 24, 24, (u8*)buf);
+        LCD_DrawLineCached(4, 20, 258, BLACK, buf);
 
-        POINT_COLOR = RED;
-        LCD_ShowString(20, 300, 440, 24, 24, (u8*)"HOLD PE4 1s OR WEB C TO CLEAR ");
+        LCD_DrawLineCached(5, 20, 300, RED, "HOLD PE4 1s OR WEB C TO CLEAR ");
     } else {
+        u16 state_color;
         if(g_UiState == UI_STATE_BREWING) {
-            POINT_COLOR = BLUE;
+            state_color = BLUE;
             sprintf(buf, "STATE: BREW S%-2d %-12s", (int)g_CurrentStep, g_Recipe[g_CurrentStep].name);
         } else if(g_UiState == UI_STATE_FLUSH) {
-            POINT_COLOR = GREEN;
+            state_color = GREEN;
             sprintf(buf, "STATE: FLUSH %4.1f / 20.0s   ", (float)g_FlushTimerMs / 1000.0f);
         } else {
-            POINT_COLOR = BLACK;
+            state_color = BLACK;
             strcpy(buf, "STATE: STANDBY               ");
         }
-        LCD_ShowString(20, 72, 440, 24, 24, (u8*)buf);
+        LCD_DrawLineCached(0, 20, 72, state_color, buf);
 
-        POINT_COLOR = BLUE;
         sprintf(buf, "PROF[%d]: %-20s", (int)g_CurrentProfileIdx, g_ProfileName);
-        LCD_ShowString(20, 118, 440, 24, 24, (u8*)buf);
+        LCD_DrawLineCached(1, 20, 118, BLUE, buf);
 
-        POINT_COLOR = BLACK;
         sprintf(buf, "P:%5.2f Bar   F:%4.1f ml/s   ", g_CurrentPress, g_TargetFlow);
-        LCD_ShowString(20, 178, 440, 24, 24, (u8*)buf);
+        LCD_DrawLineCached(2, 20, 178, BLACK, buf);
 
         sprintf(buf, "RPM:%4.0f/%4.0f  VA:%4.2fV     ", g_CurrentRPM, g_FinalTargetRPM, Clamp_DAC_Volt(g_VoltActual));
-        LCD_ShowString(20, 218, 440, 24, 24, (u8*)buf);
+        LCD_DrawLineCached(3, 20, 218, BLACK, buf);
 
         sprintf(buf, "T:%5.1fs  DAC:%08lX      ",
                 (float)(g_IsFlushing ? g_FlushTimerMs : g_TotalBrewTimeMs) / 1000.0f,
                 (unsigned long)DAC->CR);
-        LCD_ShowString(20, 258, 440, 24, 24, (u8*)buf);
+        LCD_DrawLineCached(4, 20, 258, BLACK, buf);
 
         sprintf(buf, "TACHF:%3u CAP:%5u         ", (unsigned int)g_TachFaultTimer, (unsigned int)g_LastRawCap);
-        LCD_ShowString(20, 298, 440, 24, 24, (u8*)buf);
+        LCD_DrawLineCached(5, 20, 298, BLACK, buf);
     }
 
     /* 下半区：SOE 简报（默认最新 3 条，长按 PE4 可看最多 7 条） */
-    POINT_COLOR = BLACK;
     show_n = g_ShowSoePage ? 7 : 3;
     if(show_n > g_SoeCount) show_n = g_SoeCount;
-    LCD_ShowString(20, 360, 440, 24, 24, (u8*)(g_ShowSoePage ? "SOE LOG (LAST 7):            " : "SOE LOG (LAST 3):            "));
+    LCD_DrawLineCached(6, 20, 360, BLACK,
+                       g_ShowSoePage ? "SOE LOG (LAST 7):            " : "SOE LOG (LAST 3):            ");
 
     start = (u8)((g_SoeHead + SOE_BUF_SIZE - show_n) % SOE_BUF_SIZE);
     for(i = 0; i < show_n; i++) {
@@ -1226,11 +1238,11 @@ void Update_LCD_Status(void) {
                 (int)g_SoeBuf[pos].code,
                 (unsigned long)g_SoeBuf[pos].arg,
                 (unsigned long)g_SoeBuf[pos].sysMs);
-        LCD_ShowString(20, 396 + i * 32, 440, 24, 24, (u8*)buf);
+        LCD_DrawLineCached((u8)(7 + i), 20, (u16)(396 + i * 32), BLACK, buf);
     }
 
     sprintf(buf, "MEMO: %-26s", g_CustomMemo);
-    LCD_ShowString(20, 710, 440, 24, 24, (u8*)buf);
+    LCD_DrawLineCached(14, 20, 710, BLACK, buf);
 }
 
 /* ================= 10. 硬件初始化 ================= */
