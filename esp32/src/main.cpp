@@ -347,6 +347,11 @@ void ensureDefaultProfiles() {
         "]},{\"name\":\"03: TURBO SHOT\",\"steps\":["
         "{\"name\":\"FILL\",\"startFlow\":3.5,\"endFlow\":3.5,\"durationMs\":4000,\"exitType\":1,\"exitThreshold\":6.0},"
         "{\"name\":\"FAST_EXT\",\"startFlow\":3.5,\"endFlow\":3.5,\"durationMs\":15000,\"exitType\":0,\"exitThreshold\":0.0}"
+        "]},{\"name\":\"04: SLAYER (TRUE)\",\"steps\":["
+        "{\"name\":\"FILL\",\"startFlow\":3.0,\"endFlow\":2.0,\"durationMs\":4000,\"exitType\":1,\"exitThreshold\":2.0},"
+        "{\"name\":\"SLAYER_PI\",\"startFlow\":1.1,\"endFlow\":2.0,\"durationMs\":16000,\"exitType\":1,\"exitThreshold\":5.5},"
+        "{\"name\":\"BREW\",\"startFlow\":2.8,\"endFlow\":2.5,\"durationMs\":12000,\"exitType\":0,\"exitThreshold\":0.0},"
+        "{\"name\":\"FINISH\",\"startFlow\":2.5,\"endFlow\":1.5,\"durationMs\":3000,\"exitType\":0,\"exitThreshold\":0.0}"
         "]}]");
     f.close();
     Serial.println("[PROF] Created default /profiles.json in LittleFS");
@@ -361,6 +366,36 @@ String sanitizeCsvToken(const String& in, size_t maxLen) {
     }
     out.trim();
     return out;
+}
+
+bool sendStm32CmdWaitAck(const char* cmd, const char* expectedAck, uint32_t timeoutMs = 120) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        Serial1.print(cmd);
+        Serial1.print("\r\n");
+        uint32_t start = millis();
+        String rxLine;
+        while (millis() - start < timeoutMs) {
+            while (Serial1.available()) {
+                char c = static_cast<char>(Serial1.read());
+                if (c == '\n') {
+                    rxLine.trim();
+                    if (rxLine == expectedAck) {
+                        return true;
+                    }
+                    if (rxLine.startsWith("ERR:")) {
+                        Serial.printf("[PROF] STM32 rejected '%s': %s\n", cmd, rxLine.c_str());
+                        return false;
+                    }
+                    rxLine = "";
+                } else if (c != '\r' && rxLine.length() < 160) {
+                    rxLine += c;
+                }
+            }
+            yield();
+        }
+    }
+    Serial.printf("[PROF] ACK timeout for '%s' (expected %s)\n", cmd, expectedAck);
+    return false;
 }
 
 bool syncProfilesToStm32(String& msgOut) {
@@ -384,6 +419,9 @@ bool syncProfilesToStm32(String& msgOut) {
     JsonArray arr = doc.as<JsonArray>();
     int profCount = 0;
     int stepTotal = 0;
+    int ackFail = 0;
+    char cmdBuf[96];
+    char ackBuf[24];
     for (int p = 0; p < MAX_PROFILES; ++p) {
         if (p < static_cast<int>(arr.size())) {
             JsonObject pobj = arr[p];
@@ -400,24 +438,28 @@ bool syncProfilesToStm32(String& msgOut) {
                 uint32_t dur = sobj["durationMs"] | 5000u;
                 int et = sobj["exitType"] | 0;
                 float ethr = sobj["exitThreshold"] | 0.0f;
-                Serial1.printf("R,%d,%d,%.1f,%.1f,%lu,%d,%.1f,%s\r\n",
-                               p, s, sf, ef, static_cast<unsigned long>(dur), et, ethr, sname.c_str());
-                delay(15);
+                snprintf(cmdBuf, sizeof(cmdBuf), "R,%d,%d,%.1f,%.1f,%lu,%d,%.1f,%s",
+                         p, s, sf, ef, static_cast<unsigned long>(dur), et, ethr, sname.c_str());
+                snprintf(ackBuf, sizeof(ackBuf), "OK:R,%d,%d", p, s);
+                if (!sendStm32CmdWaitAck(cmdBuf, ackBuf)) ackFail++;
                 stepTotal++;
             }
-            Serial1.printf("L,%d,%d,%s\r\n", p, scnt, pname.c_str());
-            delay(15);
+            snprintf(cmdBuf, sizeof(cmdBuf), "L,%d,%d,%s", p, scnt, pname.c_str());
+            snprintf(ackBuf, sizeof(ackBuf), "OK:L,%d,%d", p, scnt);
+            if (!sendStm32CmdWaitAck(cmdBuf, ackBuf)) ackFail++;
             if (scnt > 0) profCount++;
         } else {
-            Serial1.printf("L,%d,0,\r\n", p);
-            delay(10);
+            snprintf(cmdBuf, sizeof(cmdBuf), "L,%d,0,", p);
+            snprintf(ackBuf, sizeof(ackBuf), "OK:L,%d,0", p);
+            if (!sendStm32CmdWaitAck(cmdBuf, ackBuf, 80)) ackFail++;
         }
     }
-    g_profilesSynced = true;
-    msgOut = "Synced " + String(profCount) + " profiles (" + String(stepTotal) + " steps) to STM32";
+    g_profilesSynced = (ackFail == 0);
+    msgOut = "Synced " + String(profCount) + " profiles (" + String(stepTotal) + " steps) to STM32" +
+             (ackFail > 0 ? (", ackFail=" + String(ackFail)) : "");
     Serial.printf("[PROF] %s\n", msgOut.c_str());
     broadcastInfo(msgOut);
-    return true;
+    return (ackFail == 0);
 }
 
 bool isAllowedCmd(const String& cmd) {

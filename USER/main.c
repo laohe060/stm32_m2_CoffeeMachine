@@ -890,6 +890,18 @@ void Init_Recipe_Database(void) {
     g_RecipeDatabase[2][0].exitType = EXIT_PRESS_GREATER; g_RecipeDatabase[2][0].exitThreshold = 6.0f; strcpy(g_RecipeDatabase[2][0].name, "FILL");
     g_RecipeDatabase[2][1].startFlow = 3.5f; g_RecipeDatabase[2][1].endFlow = 3.5f; g_RecipeDatabase[2][1].durationMs = 15000;
     g_RecipeDatabase[2][1].exitType = EXIT_TIME_ONLY; strcpy(g_RecipeDatabase[2][1].name, "FAST_EXT");
+
+    /* 预设 04: Slayer True (低流量缓升预浸泡 -> 5.5 Bar 直切高流量短暂萃取) */
+    g_DatabaseTotalSteps[3] = 4;
+    strcpy(g_DatabaseProfileNames[3], "04: SLAYER (TRUE)");
+    g_RecipeDatabase[3][0].startFlow = 3.0f; g_RecipeDatabase[3][0].endFlow = 2.0f; g_RecipeDatabase[3][0].durationMs = 4000;
+    g_RecipeDatabase[3][0].exitType = EXIT_PRESS_GREATER; g_RecipeDatabase[3][0].exitThreshold = 2.0f; strcpy(g_RecipeDatabase[3][0].name, "FILL");
+    g_RecipeDatabase[3][1].startFlow = 1.1f; g_RecipeDatabase[3][1].endFlow = 2.0f; g_RecipeDatabase[3][1].durationMs = 16000;
+    g_RecipeDatabase[3][1].exitType = EXIT_PRESS_GREATER; g_RecipeDatabase[3][1].exitThreshold = 5.5f; strcpy(g_RecipeDatabase[3][1].name, "SLAYER_PI");
+    g_RecipeDatabase[3][2].startFlow = 2.8f; g_RecipeDatabase[3][2].endFlow = 2.5f; g_RecipeDatabase[3][2].durationMs = 12000;
+    g_RecipeDatabase[3][2].exitType = EXIT_TIME_ONLY; strcpy(g_RecipeDatabase[3][2].name, "BREW");
+    g_RecipeDatabase[3][3].startFlow = 2.5f; g_RecipeDatabase[3][3].endFlow = 1.5f; g_RecipeDatabase[3][3].durationMs = 3000;
+    g_RecipeDatabase[3][3].exitType = EXIT_TIME_ONLY; strcpy(g_RecipeDatabase[3][3].name, "FINISH");
 }
 
 void Load_Profile_From_Database(u8 index) {
