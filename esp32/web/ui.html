@@ -256,6 +256,15 @@
   /* Bars & lamps */
   .bar-bg{height:8px;border-radius:999px;background:var(--line);overflow:hidden;margin-top:6px;}
   .bar-fill{height:100%;border-radius:999px;background:var(--p);transition:width .24s cubic-bezier(.2,0,0,1);}
+  .conn-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:10px;}
+  .conn-stat{background:var(--card2);border:1px solid var(--line);border-radius:6px;padding:8px 10px;}
+  .conn-stat .k{font-size:.72rem;color:var(--muted);margin-bottom:2px;}
+  .conn-stat .v{font-size:.96rem;font-weight:700;font-variant-numeric:tabular-nums;}
+  .conn-bars{display:flex;align-items:flex-end;gap:3px;height:68px;padding:8px;margin-top:10px;background:var(--card2);border:1px solid var(--line);border-radius:6px;overflow-x:auto;}
+  .conn-bar{flex:1;min-width:6px;max-width:22px;border-radius:2px 2px 0 0;transition:height .15s ease;}
+  .conn-bar.ok{background:var(--ok,#3fb950);}
+  .conn-bar.warn{background:var(--warn,#d29922);}
+  .conn-bar.err{background:var(--err,#f85149);}
   .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:10px;}
   .bits{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;text-align:center;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.8rem;}
   .bit{padding:10px 4px;border-radius:8px;border:1px solid var(--line);background:var(--card2);transition:all .2s ease;}
@@ -669,6 +678,41 @@
             </div>
           </div>
         </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <span>连接性测试（HTTP /api/status + WebSocket :81）</span>
+          <span id="connTestProg" style="font-size:.78rem;color:var(--muted);">待机</span>
+        </div>
+        <div class="row" style="align-items:flex-end;gap:10px;flex-wrap:wrap;">
+          <div class="field" style="min-width:110px;">
+            <label for="connCount">探测次数</label>
+            <select id="connCount">
+              <option value="10">10 次</option>
+              <option value="20" selected>20 次</option>
+              <option value="50">50 次</option>
+            </select>
+          </div>
+          <div class="field" style="min-width:110px;">
+            <label for="connGap">间隔时间</label>
+            <select id="connGap">
+              <option value="200">200 ms</option>
+              <option value="500" selected>500 ms</option>
+              <option value="1000">1000 ms</option>
+            </select>
+          </div>
+          <button id="btnConnStart" class="sm primary" onclick="startConnTest()">开始测试</button>
+          <button id="btnConnStop" class="sm warn" onclick="stopConnTest()" disabled>停止</button>
+          <button class="sm" onclick="clearConnTest()">清空结果</button>
+        </div>
+        <div class="conn-stats">
+          <div class="conn-stat"><div class="k">HTTP 成功 / 丢包</div><div id="ctOk" class="v">--</div></div>
+          <div class="conn-stat"><div class="k">RTT min / avg / max</div><div id="ctRtt" class="v">--</div></div>
+          <div class="conn-stat"><div class="k">RSSI 范围 (dBm)</div><div id="ctRssi" class="v">--</div></div>
+          <div class="conn-stat"><div class="k">WebSocket :81</div><div id="ctWs" class="v">--</div></div>
+        </div>
+        <div id="connBars" class="conn-bars" title="绿 <100ms / 黄 100-300ms / 红 >300ms 或超时"></div>
       </div>
 
       <div class="card">
@@ -1781,6 +1825,143 @@ function saveHostsAndReconnect() {
   connectWS();
   refreshStatus(true);
   loadProfilesFromEsp(false);
+}
+
+let connTestRunning = false;
+let connTestStopFlag = false;
+let connTestAbort = null;
+
+function updateConnWsBadge() {
+  const el = document.getElementById('ctWs');
+  if (!el) return;
+  if (typeof ws !== 'undefined' && ws && ws.readyState === WebSocket.OPEN) {
+    el.textContent = '已连接';
+    el.style.color = 'var(--ok, #3fb950)';
+  } else if (typeof ws !== 'undefined' && ws && ws.readyState === WebSocket.CONNECTING) {
+    el.textContent = '连接中...';
+    el.style.color = 'var(--warn, #d29922)';
+  } else {
+    el.textContent = '未连接';
+    el.style.color = 'var(--err, #f85149)';
+  }
+}
+
+function clearConnTest() {
+  if (connTestRunning) return;
+  document.getElementById('connTestProg').textContent = '待机';
+  document.getElementById('ctOk').textContent = '--';
+  document.getElementById('ctRtt').textContent = '--';
+  document.getElementById('ctRssi').textContent = '--';
+  document.getElementById('connBars').innerHTML = '';
+  updateConnWsBadge();
+}
+
+function stopConnTest() {
+  connTestStopFlag = true;
+  if (connTestAbort) {
+    try { connTestAbort.abort(); } catch (e) {}
+  }
+}
+
+async function startConnTest() {
+  if (connTestRunning) return;
+  const total = parseInt(document.getElementById('connCount').value, 10) || 20;
+  const gapMs = parseInt(document.getElementById('connGap').value, 10) || 500;
+  const btnStart = document.getElementById('btnConnStart');
+  const btnStop = document.getElementById('btnConnStop');
+  const progEl = document.getElementById('connTestProg');
+  const okEl = document.getElementById('ctOk');
+  const rttEl = document.getElementById('ctRtt');
+  const rssiEl = document.getElementById('ctRssi');
+  const barsEl = document.getElementById('connBars');
+
+  connTestRunning = true;
+  connTestStopFlag = false;
+  btnStart.disabled = true;
+  btnStop.disabled = false;
+  barsEl.innerHTML = '';
+  okEl.textContent = `0 / ${total}`;
+  rttEl.textContent = '--';
+  rssiEl.textContent = '--';
+  updateConnWsBadge();
+
+  let okCount = 0;
+  const rtts = [];
+  const rssis = [];
+
+  try {
+    for (let i = 1; i <= total; i++) {
+      if (connTestStopFlag) break;
+      progEl.textContent = `探测中 ${i} / ${total}`;
+      connTestAbort = new AbortController();
+      const timer = setTimeout(() => { try { connTestAbort.abort(); } catch (e) {} }, 2500);
+      const t0 = performance.now();
+      let ok = false;
+      let rtt = 2500;
+      let rssiVal = null;
+
+      try {
+        const res = await fetch(`${espBase()}/api/status?_=${Date.now()}`, {
+          cache: 'no-store',
+          signal: connTestAbort.signal
+        });
+        if (res.ok) {
+          const data = await res.json();
+          rtt = Math.round(performance.now() - t0);
+          ok = true;
+          if (typeof data.rssi === 'number') rssiVal = data.rssi;
+        }
+      } catch (e) {
+        ok = false;
+      } finally {
+        clearTimeout(timer);
+        connTestAbort = null;
+      }
+
+      const bar = document.createElement('div');
+      if (ok) {
+        okCount++;
+        rtts.push(rtt);
+        if (rssiVal !== null) rssis.push(rssiVal);
+        const cls = rtt < 100 ? 'ok' : (rtt <= 300 ? 'warn' : 'err');
+        const hPct = Math.max(12, Math.min(100, Math.round((rtt / 400) * 100)));
+        bar.className = `conn-bar ${cls}`;
+        bar.style.height = `${hPct}%`;
+        bar.title = `#${i}: ${rtt} ms` + (rssiVal !== null ? ` · ${rssiVal} dBm` : '');
+      } else {
+        bar.className = 'conn-bar err';
+        bar.style.height = '100%';
+        bar.title = `#${i}: 超时/失败`;
+      }
+      barsEl.appendChild(bar);
+      barsEl.scrollLeft = barsEl.scrollWidth;
+
+      const loss = (((i - okCount) * 100) / i).toFixed(1);
+      okEl.textContent = `${okCount}/${i} · 丢 ${loss}%`;
+      if (rtts.length > 0) {
+        const minR = Math.min(...rtts);
+        const maxR = Math.max(...rtts);
+        const avgR = Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length);
+        rttEl.textContent = `${minR} / ${avgR} / ${maxR} ms`;
+      }
+      if (rssis.length > 0) {
+        const minS = Math.min(...rssis);
+        const maxS = Math.max(...rssis);
+        rssiEl.textContent = `${minS} ~ ${maxS} (${rssis[rssis.length - 1]})`;
+      }
+      updateConnWsBadge();
+
+      if (i < total && !connTestStopFlag) {
+        await new Promise(r => setTimeout(r, gapMs));
+      }
+    }
+    progEl.textContent = connTestStopFlag ? '已手动停止' : `完成（${okCount}/${total}）`;
+  } finally {
+    connTestRunning = false;
+    connTestAbort = null;
+    btnStart.disabled = false;
+    btnStop.disabled = true;
+  }
 }
 
 // Init
