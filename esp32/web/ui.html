@@ -1429,6 +1429,38 @@ function rebuildStaticLayer() {
   staticDirty = false;
 }
 
+function getDrawSeries(now) {
+  if (typeof replayState === 'undefined' || !replayState.active) {
+    let tip = null;
+    if (latestFrame && smoothEnabled && prevFrame && latestFrame.t > prevFrame.t) {
+      const a = Math.max(0, Math.min(1, (now - latestRecvTs) / 40));
+      tip = {
+        t: prevFrame.t + (latestFrame.t - prevFrame.t) * a,
+        p: prevFrame.p + (latestFrame.p - prevFrame.p) * a,
+        f: prevFrame.f + (latestFrame.f - prevFrame.f) * a,
+        va: prevFrame.va + (latestFrame.va - prevFrame.va) * a,
+        v: prevFrame.v + (latestFrame.v - prevFrame.v) * a,
+        rpm: prevFrame.rpm + (latestFrame.rpm - prevFrame.rpm) * a
+      };
+    }
+    return { arr: trace, markers: stepMarkers, tip, cursorFrame: tip || trace[trace.length - 1] };
+  }
+  const all = replayState.samples;
+  if (!all.length) return { arr: [], markers: [], tip: null, cursorFrame: null };
+  const cMs = replayState.cursorMs;
+  const curSample = getSampleAtTime(all, cMs);
+  if (!replayState.progressive) {
+    return { arr: all, markers: replayState.markers, tip: null, cursorFrame: curSample };
+  }
+  const visible = [];
+  for (let i = 0; i < all.length; i++) {
+    if (all[i].t <= cMs) visible.push(all[i]);
+    else break;
+  }
+  const visMarkers = replayState.markers.filter(m => m.t <= cMs);
+  return { arr: visible, markers: visMarkers, tip: curSample, cursorFrame: curSample };
+}
+
 function drawMainChart(now) {
   const c = document.getElementById('mainChart');
   if (!c.width || !c.height) return;
