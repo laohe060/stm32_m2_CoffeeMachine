@@ -55,6 +55,8 @@ uint32_t g_shotMaxBrewMs = 0;
 float    g_shotMaxPress = 0.0f;
 uint32_t g_shotHpFrames = 0;
 uint32_t g_lastRetryUploadMs = 0;
+uint32_t g_wifiDownSinceMs = 0;
+uint32_t g_lastWifiReconnectMs = 0;
 uint32_t g_lastNasOtaCheckMs = 0;
 
 // Extraction filter thresholds (discard flush/warm-up CSVs)
@@ -1081,13 +1083,36 @@ void loop() {
         }
     }
 
-    // Periodic offline shot retry (every 30s) & NAS OTA check (every 10 min)
+    // Wi-Fi watchdog: 60s disconnected -> reconnect; 120s disconnected -> restart (reconnect or fallback AP)
     uint32_t now = millis();
-    if (now - g_lastRetryUploadMs > 30000) {
+    if (cfgSsid.length() > 0 && WiFi.getMode() != WIFI_AP) {
+        if (WiFi.status() == WL_CONNECTED) {
+            g_wifiDownSinceMs = 0;
+        } else {
+            if (g_wifiDownSinceMs == 0) {
+                g_wifiDownSinceMs = now;
+            } else {
+                uint32_t downMs = now - g_wifiDownSinceMs;
+                if (downMs >= 120000) {
+                    Serial.println("[WIFI] Disconnected >120s, rebooting to recover or start setup AP...");
+                    ESP.restart();
+                } else if (downMs >= 60000 && (now - g_lastWifiReconnectMs >= 15000)) {
+                    g_lastWifiReconnectMs = now;
+                    Serial.printf("[WIFI] Disconnected %lus, calling WiFi.reconnect()...\n",
+                                  static_cast<unsigned long>(downMs / 1000));
+                    WiFi.reconnect();
+                    applyWifiRfSettings();
+                }
+            }
+        }
+    }
+
+    // Periodic offline shot retry (every 30s) & NAS OTA check (every 10 min)
+    if (WiFi.status() == WL_CONNECTED && now - g_lastRetryUploadMs > 30000) {
         g_lastRetryUploadMs = now;
         retryPendingShots();
     }
-    if (now - g_lastNasOtaCheckMs > 600000) {
+    if (WiFi.status() == WL_CONNECTED && now - g_lastNasOtaCheckMs > 600000) {
         g_lastNasOtaCheckMs = now;
         checkNasOta();
     }
