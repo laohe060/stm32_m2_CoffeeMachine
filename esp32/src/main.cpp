@@ -34,6 +34,7 @@ bool g_simEnabled = false;
 bool g_uartPaused = false;
 bool g_apActive = false;
 bool g_otaRollbackConfirmed = false;
+bool g_profilesSynced = false;
 uint32_t g_wifiConnectedAtMs = 0;
 
 // Simulator state
@@ -62,6 +63,13 @@ constexpr float    SHOT_MIN_PEAK_PRESS   = 3.0f;   // >= 3.0 Bar peak
 constexpr float    SHOT_HP_THRESHOLD_BAR = 3.0f;   // sustained pressure threshold
 constexpr uint32_t SHOT_MIN_HP_FRAMES    = 10;     // >= 10 frames at >= 3.0 Bar
 
+void sendCorsHeaders() {
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+    server.sendHeader("Connection", "close");
+}
+
 void broadcastInfo(const String& msg) {
     JsonDocument doc;
     doc["type"] = "info";
@@ -79,6 +87,7 @@ void broadcastTelemetry(const TelemetryFrame& tf) {
     doc["rpm"]  = serialized(String(tf.rpm, 0));
     doc["trpm"] = serialized(String(tf.targetRpm, 0));
     doc["v"]    = serialized(String(tf.volt, 2));
+    doc["va"]   = serialized(String(tf.voltAct, 2));
     doc["b"]    = tf.isBrewing;
     doc["s"]    = tf.step;
     doc["e"]    = tf.trip;
@@ -89,7 +98,7 @@ void broadcastTelemetry(const TelemetryFrame& tf) {
     wsServer.broadcastTXT(out);
 }
 
-bool uploadShotFile(const String& path) {
+bool uploadFileToNas(const String& path, const char* contentType, const char* espressoType) {
     if (WiFi.status() != WL_CONNECTED || cfgNasUp.length() == 0) {
         return false;
     }
@@ -97,23 +106,28 @@ bool uploadShotFile(const String& path) {
     if (!f) return false;
     size_t fsize = f.size();
 
+    String fname = path;
+    if (fname.startsWith("/")) fname = fname.substring(1);
+
     HTTPClient http;
     http.setTimeout(3000);
     if (!http.begin(cfgNasUp)) {
         f.close();
         return false;
     }
-    http.addHeader("Content-Type", "text/csv");
+    http.addHeader("Content-Type", contentType);
+    http.addHeader("X-Espresso-Type", espressoType);
+    http.addHeader("X-Espresso-Name", fname);
     int code = http.sendRequest("POST", &f, fsize);
     http.end();
     f.close();
 
     if (code >= 200 && code < 300) {
         LittleFS.remove(path);
-        Serial.printf("[SHOT] Uploaded & removed %s (HTTP %d)\n", path.c_str(), code);
+        Serial.printf("[NAS] Uploaded & removed %s (%s, HTTP %d)\n", path.c_str(), espressoType, code);
         return true;
     }
-    Serial.printf("[SHOT] Upload failed %s (HTTP %d)\n", path.c_str(), code);
+    Serial.printf("[NAS] Upload failed %s (%s, HTTP %d)\n", path.c_str(), espressoType, code);
     return false;
 }
 
@@ -129,8 +143,12 @@ void retryPendingShots() {
         if (!name.startsWith("/")) name = "/" + name;
         file.close();
         if (name != "/shot_active.csv" && name.startsWith("/shot_") && name.endsWith(".csv")) {
-            uploadShotFile(name);
+            uploadFileToNas(name, "text/csv", "shot");
             break;  // Upload one per cycle to avoid blocking 20Hz loop
+        }
+        if (name.startsWith("/fault_") && name.endsWith(".json")) {
+            uploadFileToNas(name, "application/json", "fault");
+            break;
         }
         file = root.openNextFile();
     }
@@ -143,7 +161,7 @@ void handleShotRecording(const TelemetryFrame& tf) {
         g_shotMaxPress = 0.0f;
         g_shotHpFrames = 0;
         if (g_shotFile) {
-            g_shotFile.println("t,p,f,rpm,trpm,v,b,s,e");
+            g_shotFile.println("t,p,f,rpm,trpm,v,va,b,s,e");
             g_shotRecording = true;
             Serial.println("[SHOT] Recording started");
         }
@@ -154,10 +172,10 @@ void handleShotRecording(const TelemetryFrame& tf) {
         if (tf.press > g_shotMaxPress) g_shotMaxPress = tf.press;
         if (tf.press >= SHOT_HP_THRESHOLD_BAR) g_shotHpFrames++;
 
-        g_shotFile.printf("%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%d,%d,%d\n",
+        g_shotFile.printf("%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%.2f,%d,%d,%d\n",
                           static_cast<unsigned long>(tf.brewMs),
                           tf.press, tf.targetFlow, tf.rpm, tf.targetRpm,
-                          tf.volt, tf.isBrewing, tf.step, tf.trip);
+                          tf.volt, tf.voltAct, tf.isBrewing, tf.step, tf.trip);
     }
 
     if (g_prevBrewing == 1 && tf.isBrewing == 0 && g_shotRecording) {
@@ -176,7 +194,7 @@ void handleShotRecording(const TelemetryFrame& tf) {
             String msg = "[SHOT] Accepted (" + summary + "): " + archived;
             Serial.println(msg);
             broadcastInfo(msg);
-            uploadShotFile(archived);
+            uploadFileToNas(archived, "text/csv", "shot");
         } else {
             LittleFS.remove("/shot_active.csv");
             String msg = "[SHOT] Discarded non-extraction (" + summary + ")";
@@ -188,10 +206,8 @@ void handleShotRecording(const TelemetryFrame& tf) {
     g_prevBrewing = tf.isBrewing;
 }
 
-bool parseTelemetryLine(const String& rawLine, TelemetryFrame& out) {
-    if (!rawLine.startsWith("D,")) return false;
-
-    String body = rawLine;
+bool verifyAndStripXor(const String& rawLine, String& bodyOut) {
+    bodyOut = rawLine;
     int starIdx = rawLine.indexOf('*');
     if (starIdx > 0 && starIdx + 3 <= static_cast<int>(rawLine.length())) {
         uint8_t calcXor = 0;
@@ -200,43 +216,218 @@ bool parseTelemetryLine(const String& rawLine, TelemetryFrame& out) {
         }
         uint8_t rxXor = static_cast<uint8_t>(strtoul(rawLine.substring(starIdx + 1, starIdx + 3).c_str(), nullptr, 16));
         if (calcXor != rxXor) {
-            return false;  // Checksum mismatch
+            return false;
         }
-        body = rawLine.substring(0, starIdx);
+        bodyOut = rawLine.substring(0, starIdx);
     }
+    return true;
+}
 
-    // D,<brew_ms>,<press>,<target_flow>,<rpm>,<target_rpm>,<volt>,<is_brewing>,<step>,<trip>
-    int idx[10];
+int splitFields(const String& body, String* out, int maxFields) {
     int count = 0;
     int pos = 0;
-    while (count < 10) {
+    while (count < maxFields) {
         int comma = body.indexOf(',', pos);
         if (comma < 0) {
-            idx[count++] = body.length();
+            out[count++] = body.substring(pos);
             break;
         }
-        idx[count++] = comma;
+        out[count++] = body.substring(pos, comma);
         pos = comma + 1;
     }
+    return count;
+}
+
+bool parseTelemetryLine(const String& rawLine, TelemetryFrame& out) {
+    if (!rawLine.startsWith("D,")) return false;
+    String body;
+    if (!verifyAndStripXor(rawLine, body)) return false;
+
+    // D,<brew_ms>,<press>,<target_flow>,<rpm>,<target_rpm>,<volt>,<is_brewing>,<step>,<trip>[,<volt_act>]
+    String f[12];
+    int count = splitFields(body, f, 12);
     if (count < 10) return false;
 
-    auto field = [&](int i) -> String {
-        int start = (i == 0) ? 0 : (idx[i - 1] + 1);
-        int end = (i == 9) ? body.length() : idx[i];
-        return body.substring(start, end);
-    };
-
-    out.brewMs     = strtoul(field(1).c_str(), nullptr, 10);
-    out.press      = field(2).toFloat();
-    out.targetFlow = field(3).toFloat();
-    out.rpm        = field(4).toFloat();
-    out.targetRpm  = field(5).toFloat();
-    out.volt       = field(6).toFloat();
-    out.isBrewing  = field(7).toInt();
-    out.step       = field(8).toInt();
-    out.trip       = field(9).toInt();
+    out.brewMs     = strtoul(f[1].c_str(), nullptr, 10);
+    out.press      = f[2].toFloat();
+    out.targetFlow = f[3].toFloat();
+    out.rpm        = f[4].toFloat();
+    out.targetRpm  = f[5].toFloat();
+    out.volt       = f[6].toFloat();
+    out.isBrewing  = f[7].toInt();
+    out.step       = f[8].toInt();
+    out.trip       = f[9].toInt();
+    if (count >= 11) {
+        out.voltAct = f[10].toFloat();
+    } else {
+        out.voltAct = (out.volt > 2.15f) ? 2.15f : (out.volt < 0.0f ? 0.0f : out.volt);
+    }
     out.lastRxMs   = millis();
     return true;
+}
+
+bool handleEventLine(const String& rawLine) {
+    if (rawLine.startsWith("SOE,")) {
+        String body;
+        if (!verifyAndStripXor(rawLine, body)) return true;
+        String f[6];
+        int count = splitFields(body, f, 6);
+        if (count >= 5) {
+            JsonDocument doc;
+            doc["type"] = "soe";
+            doc["seq"]  = strtoul(f[1].c_str(), nullptr, 10);
+            doc["ms"]   = strtoul(f[2].c_str(), nullptr, 10);
+            doc["code"] = f[3].toInt();
+            doc["arg"]  = strtoul(f[4].c_str(), nullptr, 10);
+            String out;
+            serializeJson(doc, out);
+            wsServer.broadcastTXT(out);
+            Serial.printf("[SOE] %s\n", body.c_str());
+        }
+        return true;
+    }
+
+    if (rawLine.startsWith("E,")) {
+        String body;
+        if (!verifyAndStripXor(rawLine, body)) return true;
+        // E,<sys_ms>,<code>,<name>,<step>,<p>,<rpm>,<trpm>,<vcmd>,<vact>,<dac_cr>,<cap>,<cnt>,<hb>
+        String f[15];
+        int count = splitFields(body, f, 15);
+        if (count >= 14) {
+            JsonDocument doc;
+            doc["type"] = "fault";
+            JsonObject d = doc["data"].to<JsonObject>();
+            d["ms"]     = strtoul(f[1].c_str(), nullptr, 10);
+            d["code"]   = f[2].toInt();
+            d["name"]   = f[3];
+            d["step"]   = f[4].toInt();
+            d["p"]      = f[5].toFloat();
+            d["rpm"]    = f[6].toFloat();
+            d["trpm"]   = f[7].toFloat();
+            d["vcmd"]   = f[8].toFloat();
+            d["vact"]   = f[9].toFloat();
+            d["dac_cr"] = f[10];
+            d["cap"]    = strtoul(f[11].c_str(), nullptr, 10);
+            d["cnt"]    = strtoul(f[12].c_str(), nullptr, 10);
+            d["hb"]     = f[13].toFloat();
+
+            String wsOut;
+            serializeJson(doc, wsOut);
+            wsServer.broadcastTXT(wsOut);
+
+            String archived = "/fault_" + String(millis()) + ".json";
+            File wf = LittleFS.open(archived, FILE_WRITE);
+            if (wf) {
+                serializeJson(d, wf);
+                wf.close();
+                Serial.printf("[FAULT] Saved snapshot %s\n", archived.c_str());
+                uploadFileToNas(archived, "application/json", "fault");
+            }
+        }
+        return true;
+    }
+
+    return false;
+}
+
+void ensureDefaultProfiles() {
+    if (LittleFS.exists(PROFILES_PATH)) return;
+    File f = LittleFS.open(PROFILES_PATH, FILE_WRITE);
+    if (!f) return;
+    f.print(
+        "[{\"name\":\"01: SLAYER (LIGHT)\",\"steps\":["
+        "{\"name\":\"FILL\",\"startFlow\":4.0,\"endFlow\":3.0,\"durationMs\":4000,\"exitType\":1,\"exitThreshold\":3.0},"
+        "{\"name\":\"BLOOM\",\"startFlow\":1.0,\"endFlow\":1.0,\"durationMs\":8000,\"exitType\":0,\"exitThreshold\":0.0},"
+        "{\"name\":\"RAMP\",\"startFlow\":1.0,\"endFlow\":2.5,\"durationMs\":3000,\"exitType\":0,\"exitThreshold\":0.0},"
+        "{\"name\":\"BREW\",\"startFlow\":2.5,\"endFlow\":2.0,\"durationMs\":25000,\"exitType\":0,\"exitThreshold\":0.0}"
+        "]},{\"name\":\"02: TRADITIONAL\",\"steps\":["
+        "{\"name\":\"PREWET\",\"startFlow\":2.0,\"endFlow\":2.0,\"durationMs\":5000,\"exitType\":1,\"exitThreshold\":4.0},"
+        "{\"name\":\"BREW\",\"startFlow\":2.5,\"endFlow\":2.5,\"durationMs\":18000,\"exitType\":0,\"exitThreshold\":0.0},"
+        "{\"name\":\"DECLINE\",\"startFlow\":2.5,\"endFlow\":1.0,\"durationMs\":6000,\"exitType\":0,\"exitThreshold\":0.0}"
+        "]},{\"name\":\"03: TURBO SHOT\",\"steps\":["
+        "{\"name\":\"FILL\",\"startFlow\":3.5,\"endFlow\":3.5,\"durationMs\":4000,\"exitType\":1,\"exitThreshold\":6.0},"
+        "{\"name\":\"FAST_EXT\",\"startFlow\":3.5,\"endFlow\":3.5,\"durationMs\":15000,\"exitType\":0,\"exitThreshold\":0.0}"
+        "]}]");
+    f.close();
+    Serial.println("[PROF] Created default /profiles.json in LittleFS");
+}
+
+String sanitizeCsvToken(const String& in, size_t maxLen) {
+    String out;
+    for (size_t i = 0; i < in.length() && out.length() < maxLen; ++i) {
+        char c = in[i];
+        if (c == ',' || c == '\r' || c == '\n' || c == '*') c = ' ';
+        out += c;
+    }
+    out.trim();
+    return out;
+}
+
+bool syncProfilesToStm32(String& msgOut) {
+    if (g_uartPaused || g_tf.isBrewing != 0) {
+        msgOut = "Deferred: UART paused or brewing";
+        return false;
+    }
+    File f = LittleFS.open(PROFILES_PATH, FILE_READ);
+    if (!f) {
+        msgOut = "Missing /profiles.json";
+        return false;
+    }
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, f);
+    f.close();
+    if (err || !doc.is<JsonArray>()) {
+        msgOut = "Invalid /profiles.json";
+        return false;
+    }
+
+    JsonArray arr = doc.as<JsonArray>();
+    int profCount = 0;
+    int stepTotal = 0;
+    for (int p = 0; p < MAX_PROFILES; ++p) {
+        if (p < static_cast<int>(arr.size())) {
+            JsonObject pobj = arr[p];
+            String pname = sanitizeCsvToken(pobj["name"] | String("PROFILE " + String(p + 1)), 22);
+            JsonArray steps = pobj["steps"];
+            int scnt = steps.isNull() ? 0 : static_cast<int>(steps.size());
+            if (scnt > MAX_RECIPE_STEPS) scnt = MAX_RECIPE_STEPS;
+
+            for (int s = 0; s < scnt; ++s) {
+                JsonObject sobj = steps[s];
+                String sname = sanitizeCsvToken(sobj["name"] | String("S" + String(s + 1)), 9);
+                float sf = sobj["startFlow"] | 2.0f;
+                float ef = sobj["endFlow"] | 2.0f;
+                uint32_t dur = sobj["durationMs"] | 5000u;
+                int et = sobj["exitType"] | 0;
+                float ethr = sobj["exitThreshold"] | 0.0f;
+                Serial1.printf("R,%d,%d,%.1f,%.1f,%lu,%d,%.1f,%s\r\n",
+                               p, s, sf, ef, static_cast<unsigned long>(dur), et, ethr, sname.c_str());
+                delay(15);
+                stepTotal++;
+            }
+            Serial1.printf("L,%d,%d,%s\r\n", p, scnt, pname.c_str());
+            delay(15);
+            if (scnt > 0) profCount++;
+        } else {
+            Serial1.printf("L,%d,0,\r\n", p);
+            delay(10);
+        }
+    }
+    g_profilesSynced = true;
+    msgOut = "Synced " + String(profCount) + " profiles (" + String(stepTotal) + " steps) to STM32";
+    Serial.printf("[PROF] %s\n", msgOut.c_str());
+    broadcastInfo(msgOut);
+    return true;
+}
+
+bool isAllowedCmd(const String& cmd) {
+    if (cmd == "S" || cmd == "B1" || cmd == "B0" || cmd == "W1" || cmd == "W0" || cmd == "C" || cmd == "Q") {
+        return true;
+    }
+    if (cmd.length() == 2 && cmd[0] == 'N' && cmd[1] >= '0' && cmd[1] <= '9') {
+        return true;
+    }
+    return false;
 }
 
 void stepSimulator() {
@@ -287,6 +478,7 @@ void stepSimulator() {
             sim.rpm = sim.targetRpm + random(-15, 16);
         }
         sim.volt = 0.55f + (sim.rpm / 2500.0f) * 2.2f;
+        sim.voltAct = (sim.volt > 2.15f) ? 2.15f : sim.volt;
     } else {
         sim.isBrewing = 0;
         sim.brewMs = 0;
@@ -296,6 +488,7 @@ void stepSimulator() {
         sim.rpm = 0.0f;
         sim.targetRpm = 0.0f;
         sim.volt = 0.0f;
+        sim.voltAct = 0.0f;
     }
 
     g_tf = sim;
@@ -408,16 +601,19 @@ void setupWebAndOta() {
 
     server.on("/api/status", HTTP_GET, []() {
         JsonDocument doc;
-        doc["fw"]     = FW_VERSION;
-        doc["ip"]     = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
-        doc["rssi"]   = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
-        doc["txpwr"]  = cfgTxPwr;
-        doc["sim"]    = g_simEnabled ? 1 : 0;
-        doc["nas_up"] = cfgNasUp;
-        doc["nas_ver"]= cfgNasVer;
+        doc["fw"]       = FW_VERSION;
+        doc["ip"]       = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+        doc["rssi"]     = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
+        doc["txpwr"]    = cfgTxPwr;
+        doc["sim"]      = g_simEnabled ? 1 : 0;
+        doc["nas_up"]   = cfgNasUp;
+        doc["nas_ver"]  = cfgNasVer;
+        doc["synced"]   = g_profilesSynced ? 1 : 0;
+        doc["fs_used"]  = static_cast<uint32_t>(LittleFS.usedBytes());
+        doc["fs_total"] = static_cast<uint32_t>(LittleFS.totalBytes());
         String out;
         serializeJson(doc, out);
-        server.sendHeader("Connection", "close");
+        sendCorsHeaders();
         server.send(200, "application/json", out);
     });
 
@@ -431,7 +627,7 @@ void setupWebAndOta() {
         }
         String msg = "TX power set to " + cfgTxPwr + " dBm";
         broadcastInfo(msg);
-        server.sendHeader("Connection", "close");
+        sendCorsHeaders();
         server.send(200, "text/plain", msg);
     });
 
@@ -442,8 +638,88 @@ void setupWebAndOta() {
         }
         String msg = String("Simulator ") + (g_simEnabled ? "ON" : "OFF");
         broadcastInfo(msg);
-        server.sendHeader("Connection", "close");
+        sendCorsHeaders();
         server.send(200, "text/plain", msg);
+    });
+
+    server.on("/api/cmd", HTTP_POST, []() {
+        String cmd = server.arg("c");
+        cmd.trim();
+        cmd.toUpperCase();
+        sendCorsHeaders();
+        if (g_uartPaused) {
+            server.send(409, "application/json", "{\"ok\":0,\"msg\":\"UART paused\"}");
+            return;
+        }
+        if (!isAllowedCmd(cmd)) {
+            server.send(400, "application/json", "{\"ok\":0,\"msg\":\"Command not in whitelist\"}");
+            return;
+        }
+        Serial1.print(cmd);
+        Serial1.print("\r\n");
+        Serial.printf("[CMD] Sent to STM32: %s\n", cmd.c_str());
+        server.send(200, "application/json", "{\"ok\":1,\"cmd\":\"" + cmd + "\"}");
+    });
+
+    server.on("/api/profiles", HTTP_GET, []() {
+        ensureDefaultProfiles();
+        sendCorsHeaders();
+        File f = LittleFS.open(PROFILES_PATH, FILE_READ);
+        if (!f) {
+            server.send(500, "application/json", "[]");
+            return;
+        }
+        String body = f.readString();
+        f.close();
+        server.send(200, "application/json", body);
+    });
+
+    server.on("/api/profiles", HTTP_POST, []() {
+        sendCorsHeaders();
+        String body = server.arg("plain");
+        if (body.length() == 0) body = server.arg("data");
+        if (body.length() == 0) {
+            server.send(400, "application/json", "{\"ok\":0,\"msg\":\"Empty body\"}");
+            return;
+        }
+        JsonDocument doc;
+        DeserializationError err = deserializeJson(doc, body);
+        if (err || !doc.is<JsonArray>()) {
+            server.send(400, "application/json", "{\"ok\":0,\"msg\":\"Invalid JSON array\"}");
+            return;
+        }
+        JsonArray arr = doc.as<JsonArray>();
+        if (arr.size() == 0 || arr.size() > MAX_PROFILES) {
+            server.send(400, "application/json", "{\"ok\":0,\"msg\":\"Profile count must be 1..10\"}");
+            return;
+        }
+        for (size_t i = 0; i < arr.size(); ++i) {
+            JsonArray steps = arr[i]["steps"];
+            if (!steps.isNull() && steps.size() > MAX_RECIPE_STEPS) {
+                server.send(400, "application/json", "{\"ok\":0,\"msg\":\"Each profile max 15 steps\"}");
+                return;
+            }
+        }
+        File wf = LittleFS.open(PROFILES_PATH, FILE_WRITE);
+        if (!wf) {
+            server.send(500, "application/json", "{\"ok\":0,\"msg\":\"Failed to write LittleFS\"}");
+            return;
+        }
+        serializeJson(doc, wf);
+        wf.close();
+        g_profilesSynced = false;
+        String syncMsg;
+        bool synced = syncProfilesToStm32(syncMsg);
+        server.send(200, "application/json",
+                    "{\"ok\":1,\"synced\":" + String(synced ? 1 : 0) + ",\"msg\":\"" + syncMsg + "\"}");
+    });
+
+    server.on("/api/profiles/sync", HTTP_POST, []() {
+        sendCorsHeaders();
+        String syncMsg;
+        bool ok = syncProfilesToStm32(syncMsg);
+        server.send(ok ? 200 : 409, "application/json",
+                    "{\"ok\":" + String(ok ? 1 : 0) + ",\"msg\":\"" + syncMsg + "\"}");
     });
 
     server.on("/api/config", HTTP_POST, []() {
@@ -459,7 +735,7 @@ void setupWebAndOta() {
             prefs.putString("txpwr", cfgTxPwr);
         }
         prefs.end();
-        server.sendHeader("Connection", "close");
+        sendCorsHeaders();
         server.send(200, "text/plain", "Saved to NVS. Rebooting...");
         delay(500);
         ESP.restart();
@@ -475,19 +751,19 @@ void setupWebAndOta() {
             f = root.openNextFile();
         }
         if (list.length() == 0) list = "(empty)";
-        server.sendHeader("Connection", "close");
+        sendCorsHeaders();
         server.send(200, "text/plain", list);
     });
 
     server.on("/api/stm32_flash", HTTP_POST, []() {
         if (g_tf.isBrewing != 0) {
-            server.sendHeader("Connection", "close");
+            sendCorsHeaders();
             server.send(409, "text/plain", "Rejected: brewing in progress");
             return;
         }
         String url = server.arg("url");
         if (url.length() == 0) {
-            server.sendHeader("Connection", "close");
+            sendCorsHeaders();
             server.send(400, "text/plain", "Missing url");
             return;
         }
@@ -498,9 +774,20 @@ void setupWebAndOta() {
             wsServer.loop();
         });
         g_uartPaused = false;
+        g_profilesSynced = false;
         broadcastInfo(res.message);
-        server.sendHeader("Connection", "close");
+        sendCorsHeaders();
         server.send(res.ok ? 200 : 500, "text/plain", res.message);
+    });
+
+    server.onNotFound([]() {
+        if (server.method() == HTTP_OPTIONS) {
+            sendCorsHeaders();
+            server.send(204);
+            return;
+        }
+        sendCorsHeaders();
+        server.send(404, "text/plain", "Not found");
     });
 
     ElegantOTA.begin(&server);
@@ -516,9 +803,15 @@ void setupWebAndOta() {
         if (type != WStype_TEXT) return;
         JsonDocument doc;
         if (deserializeJson(doc, payload, len) != DeserializationError::Ok) return;
-        const char* cmd = doc["cmd"];
-        if (cmd && strcmp(cmd, "S") == 0 && !g_uartPaused) {
-            Serial1.print("S\r\n");
+        const char* cmdRaw = doc["cmd"];
+        if (cmdRaw && !g_uartPaused) {
+            String cmd(cmdRaw);
+            cmd.trim();
+            cmd.toUpperCase();
+            if (isAllowedCmd(cmd)) {
+                Serial1.print(cmd);
+                Serial1.print("\r\n");
+            }
         }
     });
 
@@ -654,9 +947,11 @@ void setup() {
     // 4. UART1 to STM32 (115200 8N1)
     Serial1.begin(115200, SERIAL_8N1, PIN_UART1_RX, PIN_UART1_TX);
 
-    // 5. LittleFS mount
+    // 5. LittleFS mount & seed default profiles if absent
     if (!LittleFS.begin(true)) {
         Serial.println("[FS] LittleFS mount failed!");
+    } else {
+        ensureDefaultProfiles();
     }
 
     // 6. Wi-Fi (8.5 dBm) or Fallback AP
@@ -710,13 +1005,17 @@ void loop() {
                         g_tf = parsed;
                         broadcastTelemetry(g_tf);
                         handleShotRecording(g_tf);
-                    } else {
+                        if (!g_profilesSynced && g_tf.isBrewing == 0 && g_tf.trip == 0) {
+                            String msg;
+                            syncProfilesToStm32(msg);
+                        }
+                    } else if (!handleEventLine(g_uart1Line)) {
                         Serial.printf("[STM32] %s\n", g_uart1Line.c_str());
                         broadcastInfo("STM32: " + g_uart1Line);
                     }
                 }
                 g_uart1Line = "";
-            } else if (c != '\r' && g_uart1Line.length() < 160) {
+            } else if (c != '\r' && g_uart1Line.length() < 220) {
                 g_uart1Line += c;
             }
         }
@@ -729,6 +1028,7 @@ void loop() {
             g_tf.rpm = 0.0f;
             g_tf.targetRpm = 0.0f;
             g_tf.volt = 0.0f;
+            g_tf.voltAct = 0.0f;
             if (g_shotRecording) {
                 handleShotRecording(g_tf);
             }

@@ -99,10 +99,58 @@
 #define RED                0xF800
 #define GRAY               0x8430
 
+/* --- 手动冲洗参数 --- */
+#define FLUSH_TARGET_FLOW  2.0f   /* 手动冲洗目标流速 2.0 ml/s */
+#define FLUSH_MAX_MS       20000  /* 手动冲洗最长 20s 自动停止 */
+#define FAULT_CLEAR_BAR    0.50f  /* 故障复位泄压阈值 < 0.5 Bar */
+
+/* --- 配方与事件缓冲区 --- */
+#define MAX_PROFILES       10
+#define MAX_RECIPE_STEPS   15
+#define SOE_BUF_SIZE       16
+
 /* ================= 2. 数据结构 ================= */
 typedef enum { EXIT_TIME_ONLY = 0, EXIT_PRESS_GREATER } ExitType_t;
 typedef enum { TRIP_NONE = 0, TRIP_HEAT_BUCKET, TRIP_OVER_PRESS, TRIP_HP_TIMEOUT, TRIP_HICCUP } TripReason_t;
-typedef enum { UI_STATE_STANDBY = 0, UI_STATE_BREWING, UI_STATE_EDIT_MODE } UiState_t;
+typedef enum { UI_STATE_STANDBY = 0, UI_STATE_BREWING, UI_STATE_FLUSH, UI_STATE_FAULT_LATCHED } UiState_t;
+
+typedef enum {
+    SOE_NONE = 0,
+    SOE_BOOT,
+    SOE_BREW_START,
+    SOE_BREW_STOP,
+    SOE_FLUSH_START,
+    SOE_FLUSH_STOP,
+    SOE_FLUSH_TIMEOUT,
+    SOE_PROF_CHG,
+    SOE_TACH_PROT_ON,
+    SOE_TACH_PROT_OFF,
+    SOE_TRIP,
+    SOE_FAULT_ACK
+} SoeCode_t;
+
+typedef struct {
+    u32 seq;
+    u32 sysMs;
+    SoeCode_t code;
+    u32 arg;
+} SoeEvent_t;
+
+typedef struct {
+    u32 sysMs;
+    u32 brewMs;
+    TripReason_t tripReason;
+    u8  step;
+    float press;
+    float rpm;
+    float targetRpm;
+    float vCmd;
+    float vAct;
+    u32 dacCr;
+    u16 lastCap;
+    u32 capCnt;
+    float heatBucket;
+} FaultSnapshot_t;
 
 typedef struct {
     float startFlow; float endFlow; u32 durationMs;      
@@ -112,31 +160,41 @@ typedef struct {
 typedef struct { float Pressure; float TargetRPM; } CalibrationPoint_t;
 
 /* ================= 3. 全局变量 ================= */
-#define MAX_PROFILES 3
-
-Step_t g_Recipe[5];             
+Step_t g_Recipe[MAX_RECIPE_STEPS];
 volatile u8 g_CurrentStep = 0;
 volatile u8 g_TotalSteps = 0;
 
-Step_t g_RecipeDatabase[MAX_PROFILES][5];
+Step_t g_RecipeDatabase[MAX_PROFILES][MAX_RECIPE_STEPS];
 u8     g_DatabaseTotalSteps[MAX_PROFILES];
-char   g_DatabaseProfileNames[MAX_PROFILES][20];
+char   g_DatabaseProfileNames[MAX_PROFILES][24];
 
 volatile UiState_t g_UiState = UI_STATE_STANDBY;
-volatile int8_t    g_EditCursorIdx = -1; 
+volatile u8 g_ShowSoePage = 0;
+volatile u8 g_LcdModeDirty = 1;
+u8 g_LastLcdFaultMode = 0xFF;
 
 volatile u32 g_SystemTimeMs = 0;        
 volatile u32 g_StepTimer = 0;
 volatile u32 g_TotalBrewTimeMs = 0;   
 volatile u32 g_HighPressTimer = 0;
+volatile u32 g_FlushTimerMs = 0;
 
-volatile u8  g_IsBrewing = 0;         
+volatile u8  g_IsBrewing = 0;
+volatile u8  g_IsFlushing = 0;
 u8           g_CurrentProfileIdx = 0; 
-char         g_ProfileName[20];       
+char         g_ProfileName[24];       
 
 volatile u8  g_SafetyTripped = 0;     
 volatile TripReason_t g_TripReason = TRIP_NONE; 
-volatile u8  g_ClearProgressFlag = 0;   
+volatile u8  g_FaultReportPending = 0;
+volatile u8  g_HasFaultSnap = 0;
+FaultSnapshot_t g_FaultSnap;
+
+volatile u8  g_SoeHead = 0;
+volatile u8  g_SoeCount = 0;
+volatile u32 g_SoeSeq = 0;
+SoeEvent_t   g_SoeBuf[SOE_BUF_SIZE];
+volatile u8  g_TachProtActive = 0;
 
 volatile float g_HeatBucket = 0.0f;
 char           g_CustomMemo[32] = "Ready."; 
@@ -183,12 +241,22 @@ void Parse_Serial_Command(void);
 
 void Init_Recipe_Database(void);             
 void Load_Profile_From_Database(u8 index);   
-void Save_Active_Recipe_To_Database(void);   
+u8   Find_Next_Valid_Profile(u8 current);
+
+void Push_SOE(SoeCode_t code, u32 arg);
+const char *Trip_Name(TripReason_t reason);
+void Print_With_Xor(const char *body);
+void Emit_Fault_Snapshot(void);
+void Emit_All_SOE(void);
+void Latch_Fault(TripReason_t reason);
+u8   Try_Clear_Fault(void);
+void Start_Brewing(void);
+void Stop_Pump_To_Standby(SoeCode_t reason);
+void Start_Flush(void);
+float Clamp_DAC_Volt(float v);
 
 void Draw_UI_Static(void);      
 void Update_LCD_Status(void);   
-void Draw_Recipe_Info(void);    
-void Draw_Progress_Bars(void);  
 
 float Lookup_RPM_From_Table(const CalibrationPoint_t *table, int count, float pressure);
 void Soft_Protection_Check(void);
@@ -213,6 +281,9 @@ int main(void)
 {
     u32 last_csv_time = 0;
     u32 last_lcd_time = 0;
+    u8  pe4_down = 0;
+    u8  pe4_long_handled = 0;
+    u32 pe4_press_ms = 0;
 
     NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
     delay_init();
@@ -228,8 +299,10 @@ int main(void)
     Load_Profile_From_Database(g_CurrentProfileIdx); 
     
     Init_Control_State();
+    Push_SOE(SOE_BOOT, (u32)DAC->CR);
+    g_LcdModeDirty = 1;
     Draw_UI_Static();
-    Draw_Recipe_Info(); 
+    Update_LCD_Status();
 
     printf("[VER_V47_TACH_FAULT_PROTECT] Ready. DAC_CR=0x%08lX\n", (unsigned long)DAC->CR);
 
@@ -237,108 +310,96 @@ int main(void)
     {
         Parse_Serial_Command();
 
-        /* --- 按键 3：编辑/确认/移动光标 (PE2) --- */
-        if(GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_2) == 0 && g_IsBrewing == 0) {
+        /* --- 按键 PE2：手动冲洗短按启停（2.0 ml/s，最长 20s） --- */
+        if(GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_2) == 0) {
             delay_ms(20);
             if(GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_2) == 0) {
                 if (g_UiState == UI_STATE_STANDBY) {
-                    g_UiState = UI_STATE_EDIT_MODE;
-                    g_EditCursorIdx = 0;
-                    Draw_Recipe_Info();
-                } else if (g_UiState == UI_STATE_EDIT_MODE) {
-                    g_EditCursorIdx++;
-                    if (g_EditCursorIdx >= g_TotalSteps) {
-                        Save_Active_Recipe_To_Database();
-                        g_UiState = UI_STATE_STANDBY;
-                        g_EditCursorIdx = -1;
-                    }
-                    Draw_Recipe_Info(); 
+                    Start_Flush();
+                } else if (g_UiState == UI_STATE_FLUSH) {
+                    Stop_Pump_To_Standby(SOE_FLUSH_STOP);
                 }
-                while(GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_2) == 0);
+                while(GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_2) == 0) {
+                    Parse_Serial_Command();
+                }
             }
         }
 
-        /* --- 按键 1：启动/停止 或 时间 -500ms (PE3) --- */
+        /* --- 按键 PE3：短按启停萃取（运行/冲洗中随时急停） --- */
         if(GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_3) == 0) { 
             delay_ms(20);
             if(GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_3) == 0) {
                 if (g_UiState == UI_STATE_STANDBY) {
-                    Init_Control_State(); 
-                    g_IsBrewing = 1;      
-                    g_UiState = UI_STATE_BREWING;
+                    Start_Brewing();
                 } else if (g_UiState == UI_STATE_BREWING) {
-                    g_IsBrewing = 0;      
-                    Set_DAC_Safe(0);
-                    g_VoltActual = 0.0f;
-                    g_ForceTachTicks = 0;
-                    g_ClearProgressFlag = 1; 
-                    g_UiState = UI_STATE_STANDBY;
-                } else if (g_UiState == UI_STATE_EDIT_MODE) {
-                    if (g_Recipe[g_EditCursorIdx].durationMs >= 500) {
-                        g_Recipe[g_EditCursorIdx].durationMs -= 500;
-                    } else {
-                        g_Recipe[g_EditCursorIdx].durationMs = 0;
-                    }
-                    Draw_Recipe_Info(); 
+                    Stop_Pump_To_Standby(SOE_BREW_STOP);
+                } else if (g_UiState == UI_STATE_FLUSH) {
+                    Stop_Pump_To_Standby(SOE_FLUSH_STOP);
                 }
-                while(GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_3) == 0);
+                while(GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_3) == 0) {
+                    Parse_Serial_Command();
+                }
             }
         }
 
-        /* --- 按键 2：切换配方 或 时间 +500ms (PE4) --- */
-        if(GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_4) == 0) { 
-            delay_ms(20);
-            if(GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_4) == 0) {
-                if (g_UiState == UI_STATE_STANDBY && g_IsBrewing == 0) {
-                    g_CurrentProfileIdx = (g_CurrentProfileIdx + 1) % MAX_PROFILES;
+        /* --- 按键 PE4：待机短按切有效预设 / 长按1s切换SOE页；故障态长按1s且泄压清故障 --- */
+        if(GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_4) == 0) {
+            if(!pe4_down) {
+                pe4_down = 1;
+                pe4_long_handled = 0;
+                pe4_press_ms = g_SystemTimeMs;
+            } else if(!pe4_long_handled && (g_SystemTimeMs - pe4_press_ms >= 1000)) {
+                pe4_long_handled = 1;
+                if(g_UiState == UI_STATE_FAULT_LATCHED) {
+                    Try_Clear_Fault();
+                } else if(g_UiState == UI_STATE_STANDBY) {
+                    g_ShowSoePage = (u8)(g_ShowSoePage ? 0 : 1);
+                    g_LcdModeDirty = 1;
+                }
+            }
+        } else if(pe4_down) {
+            u32 held_ms = g_SystemTimeMs - pe4_press_ms;
+            pe4_down = 0;
+            if(!pe4_long_handled && held_ms >= 20 && g_UiState == UI_STATE_STANDBY) {
+                u8 next_idx = Find_Next_Valid_Profile(g_CurrentProfileIdx);
+                if(next_idx != g_CurrentProfileIdx) {
+                    g_CurrentProfileIdx = next_idx;
                     Load_Profile_From_Database(g_CurrentProfileIdx);
-                    Draw_Recipe_Info(); 
-                } else if (g_UiState == UI_STATE_EDIT_MODE) {
-                    if (g_Recipe[g_EditCursorIdx].durationMs <= 59500) {
-                        g_Recipe[g_EditCursorIdx].durationMs += 500;
-                    } else {
-                        g_Recipe[g_EditCursorIdx].durationMs = 60000;
-                    }
-                    Draw_Recipe_Info(); 
+                    Push_SOE(SOE_PROF_CHG, (u32)g_CurrentProfileIdx);
                 }
-                while(GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_4) == 0);
             }
         }
 
-        /* 异步清屏处理 */
-        if (g_ClearProgressFlag) {
-            g_ClearProgressFlag = 0;
-            LCD_Fill(39, 199, 441, 420, WHITE);
+        /* 故障录波异步上报（严禁在 TIM4 ISR 内 printf） */
+        if(g_FaultReportPending) {
+            g_FaultReportPending = 0;
+            Emit_Fault_Snapshot();
         }
 
-        /* 50ms 异步打印遥测数据帧 (20Hz) */
+        /* 50ms 异步打印遥测数据帧 (20Hz)，末尾追加实际钳位电压 v_act */
         if (g_SystemTimeMs - last_csv_time >= 50) {
-            char tx_buf[128];
-            int len;
-            int idx;
-            u8 xor_sum = 0;
+            char tx_buf[140];
+            float v_act;
 
             last_csv_time = g_SystemTimeMs;
-            len = sprintf(tx_buf, "D,%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%d,%d,%d",
-                          (unsigned long)g_TotalBrewTimeMs,
-                          g_CurrentPress,
-                          g_TargetFlow,
-                          g_CurrentRPM,
-                          g_FinalTargetRPM,
-                          g_OutputVolt,
-                          (int)g_IsBrewing,
-                          (int)g_CurrentStep,
-                          (int)g_TripReason);
-            for (idx = 0; idx < len; idx++) {
-                xor_sum ^= (u8)tx_buf[idx];
-            }
-            printf("%s*%02X\n", tx_buf, (unsigned int)xor_sum);
+            v_act = Clamp_DAC_Volt(g_VoltActual);
+            sprintf(tx_buf, "D,%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%d,%d,%d,%.2f",
+                    (unsigned long)g_TotalBrewTimeMs,
+                    g_CurrentPress,
+                    g_TargetFlow,
+                    g_CurrentRPM,
+                    g_FinalTargetRPM,
+                    g_OutputVolt,
+                    (int)g_IsBrewing,
+                    (int)g_CurrentStep,
+                    (int)g_TripReason,
+                    v_act);
+            Print_With_Xor(tx_buf);
         }
 
-        /* 100ms 异步刷新 LCD (10Hz) */
-        if (g_SystemTimeMs - last_lcd_time >= 100) {
+        /* 250ms 异步刷新极简兜底 LCD (4Hz)，保证主循环 20Hz 遥测不被拖慢 */
+        if (g_SystemTimeMs - last_lcd_time >= 250) {
             last_lcd_time = g_SystemTimeMs;
-            if(g_IsBrewing) Draw_Progress_Bars(); 
             Update_LCD_Status(); 
         }
     }
@@ -375,29 +436,21 @@ void Execute_Control_Core_20ms(void) {
     for(i=0; i<PRESS_BUF_SIZE; i++) press_sum += g_PressBuffer[i];
     g_CurrentPress = press_sum / (float)PRESS_BUF_SIZE;
 
-    /* --- 3. 运行控制逻辑 --- */
-    if(g_IsBrewing) {
+    /* --- 3. 运行控制逻辑（萃取或手动冲洗） --- */
+    if(g_IsBrewing || g_IsFlushing) {
         Soft_Protection_Check();
 
         if(g_SafetyTripped) {
-            g_OutputVolt = DAC_MIN_VOLT; 
-            g_VoltActual = DAC_MIN_VOLT;
-            g_FinalTargetRPM = 0; 
-            Set_DAC_Safe(g_OutputVolt);
             return;
         }
 
         /* ★ V47: 测速失效持续超时判定
            RPM<200 且 压力>3Bar（泵实际在转/堵死但测不到转速）持续 10s
-           → 判定堵死/驱动板锁存 → 安全停机 */
+           → 判定堵死/驱动板锁存 → 冻结录波并锁存停机 */
         if(g_CurrentRPM < TACH_FAULT_RPM_LOW && g_CurrentPress > TACH_FAULT_PRESS_BAR) {
             g_TachFaultTimer++;
             if(g_TachFaultTimer >= TACH_FAULT_TIMEOUT_TICKS) {
-                g_SafetyTripped = 1;
-                g_TripReason = TRIP_HICCUP;
-                g_OutputVolt = DAC_MIN_VOLT;
-                g_VoltActual = DAC_MIN_VOLT;
-                Set_DAC_Safe(g_OutputVolt);
+                Latch_Fault(TRIP_HICCUP);
                 return;
             }
         } else {
@@ -405,7 +458,16 @@ void Execute_Control_Core_20ms(void) {
         }
 
         /* 3.1 步骤推进与目标流量解算 */
-        Sequencer_Update();
+        if(g_IsBrewing) {
+            Sequencer_Update();
+            if(!g_IsBrewing) {
+                Set_DAC_Safe(0);
+                g_VoltActual = 0.0f;
+                return;
+            }
+        } else if(g_IsFlushing) {
+            g_TargetFlow = FLUSH_TARGET_FLOW;
+        }
 
         /* 3.2 流量前馈查表 */
         rpm_2_0 = Lookup_RPM_From_Table(TABLE_2_0, CNT_2_0, g_CurrentPress);
@@ -463,9 +525,17 @@ void Execute_Control_Core_20ms(void) {
         if (g_CurrentRPM < 500.0f) {
             if (g_CurrentPress > TACH_FAULT_PRESS_BAR) {
                 /* 测速失效/堵转：开环前馈，积分清零冻结 */
+                if (!g_TachProtActive) {
+                    g_TachProtActive = 1;
+                    Push_SOE(SOE_TACH_PROT_ON, (u32)(g_CurrentPress * 100.0f));
+                }
                 g_SpeedIntegral = 0.0f;
                 active_err = 0.0f;
             } else {
+                if (g_TachProtActive) {
+                    g_TachProtActive = 0;
+                    Push_SOE(SOE_TACH_PROT_OFF, (u32)g_CurrentRPM);
+                }
                 /* 真启动/脱困：保留软限幅 */
                 active_err = err;
                 if(active_err > 150.0f)  active_err = 150.0f;
@@ -475,6 +545,10 @@ void Execute_Control_Core_20ms(void) {
                 }
             }
         } else {
+            if (g_TachProtActive) {
+                g_TachProtActive = 0;
+                Push_SOE(SOE_TACH_PROT_OFF, (u32)g_CurrentRPM);
+            }
             active_err = err;
             if(g_OutputVolt < DAC_MAX_VOLT && g_OutputVolt > DAC_MIN_VOLT) {
                 g_SpeedIntegral += active_err * SPEED_KI;
@@ -496,6 +570,7 @@ void Execute_Control_Core_20ms(void) {
         g_VoltActual = 0.0f;
         g_TachFaultTimer = 0;
         g_ForceTachTicks = 0;
+        g_TachProtActive = 0;
         Set_DAC_Safe(0);
     }
 }
@@ -525,6 +600,14 @@ void TIM4_IRQHandler(void) {
             
             if(g_CurrentPress >= HP_PROTECT_BAR) g_HighPressTimer++;
             else g_HighPressTimer = 0;
+        } else if(g_IsFlushing) {
+            g_FlushTimerMs++;
+            if(g_CurrentPress >= HP_PROTECT_BAR) g_HighPressTimer++;
+            else g_HighPressTimer = 0;
+
+            if(g_FlushTimerMs >= FLUSH_MAX_MS) {
+                Stop_Pump_To_Standby(SOE_FLUSH_TIMEOUT);
+            }
         }
 
         tick_20ms++;
@@ -546,9 +629,11 @@ void Init_Control_State(void) {
     g_StepTimer = 0;        
     g_TotalBrewTimeMs = 0;  
     g_HighPressTimer = 0;   
+    g_FlushTimerMs = 0;
     g_HeatBucket = 0; 
     g_TachFaultTimer = 0;
     g_ForceTachTicks = 0;
+    g_TachProtActive = 0;
     g_VoltActual = 0.0f;
     g_FlowModelRPM_Ramped = PUMP_MIN_RPM; 
     g_SpeedIntegral = 0.0f; 
@@ -557,7 +642,181 @@ void Init_Control_State(void) {
     Set_DAC_Safe(0);
 }
 
+float Clamp_DAC_Volt(float v) {
+    if(v > DAC_MAX_VOLT) return DAC_MAX_VOLT;
+    if(v < 0.0f) return 0.0f;
+    return v;
+}
+
+void Push_SOE(SoeCode_t code, u32 arg) {
+    u8 idx;
+    g_SoeSeq++;
+    idx = g_SoeHead;
+    g_SoeBuf[idx].seq = g_SoeSeq;
+    g_SoeBuf[idx].sysMs = g_SystemTimeMs;
+    g_SoeBuf[idx].code = code;
+    g_SoeBuf[idx].arg = arg;
+    g_SoeHead = (u8)((idx + 1) % SOE_BUF_SIZE);
+    if(g_SoeCount < SOE_BUF_SIZE) g_SoeCount++;
+}
+
+const char *Trip_Name(TripReason_t reason) {
+    if(reason == TRIP_HEAT_BUCKET) return "HEAT_BUCKET";
+    if(reason == TRIP_OVER_PRESS)  return "OVER_PRESS";
+    if(reason == TRIP_HP_TIMEOUT)  return "HP_TIMEOUT";
+    if(reason == TRIP_HICCUP)      return "TACH_FAULT";
+    return "NONE";
+}
+
+void Print_With_Xor(const char *body) {
+    int i;
+    u8 xor_sum = 0;
+    for(i = 0; body[i] != '\0'; i++) {
+        xor_sum ^= (u8)body[i];
+    }
+    printf("%s*%02X\n", body, (unsigned int)xor_sum);
+}
+
+void Emit_Fault_Snapshot(void) {
+    char buf[160];
+    sprintf(buf, "E,%lu,%d,%s,%d,%.2f,%.0f,%.0f,%.2f,%.2f,0x%08lX,%u,%lu,%.0f",
+            (unsigned long)g_FaultSnap.sysMs,
+            (int)g_FaultSnap.tripReason,
+            Trip_Name(g_FaultSnap.tripReason),
+            (int)g_FaultSnap.step,
+            g_FaultSnap.press,
+            g_FaultSnap.rpm,
+            g_FaultSnap.targetRpm,
+            g_FaultSnap.vCmd,
+            g_FaultSnap.vAct,
+            (unsigned long)g_FaultSnap.dacCr,
+            (unsigned int)g_FaultSnap.lastCap,
+            (unsigned long)g_FaultSnap.capCnt,
+            g_FaultSnap.heatBucket);
+    Print_With_Xor(buf);
+}
+
+void Emit_All_SOE(void) {
+    u8 i;
+    u8 start;
+    u8 pos;
+    char buf[80];
+    if(g_SoeCount < SOE_BUF_SIZE) start = 0;
+    else start = g_SoeHead;
+
+    for(i = 0; i < g_SoeCount; i++) {
+        pos = (u8)((start + i) % SOE_BUF_SIZE);
+        sprintf(buf, "SOE,%lu,%lu,%d,%lu",
+                (unsigned long)g_SoeBuf[pos].seq,
+                (unsigned long)g_SoeBuf[pos].sysMs,
+                (int)g_SoeBuf[pos].code,
+                (unsigned long)g_SoeBuf[pos].arg);
+        Print_With_Xor(buf);
+    }
+    if(g_HasFaultSnap) {
+        Emit_Fault_Snapshot();
+    }
+}
+
+void Latch_Fault(TripReason_t reason) {
+    /* 在清零输出之前冻结故障现场 */
+    g_FaultSnap.sysMs = g_SystemTimeMs;
+    g_FaultSnap.brewMs = g_TotalBrewTimeMs;
+    g_FaultSnap.tripReason = reason;
+    g_FaultSnap.step = g_CurrentStep;
+    g_FaultSnap.press = g_CurrentPress;
+    g_FaultSnap.rpm = g_CurrentRPM;
+    g_FaultSnap.targetRpm = g_FinalTargetRPM;
+    g_FaultSnap.vCmd = g_OutputVolt;
+    g_FaultSnap.vAct = Clamp_DAC_Volt(g_VoltActual);
+    g_FaultSnap.dacCr = (u32)DAC->CR;
+    g_FaultSnap.lastCap = g_LastRawCap;
+    g_FaultSnap.capCnt = g_CapIrqCnt;
+    g_FaultSnap.heatBucket = g_HeatBucket;
+
+    g_HasFaultSnap = 1;
+    g_FaultReportPending = 1;
+    g_SafetyTripped = 1;
+    g_TripReason = reason;
+    g_IsBrewing = 0;
+    g_IsFlushing = 0;
+    g_UiState = UI_STATE_FAULT_LATCHED;
+    g_LcdModeDirty = 1;
+
+    Push_SOE(SOE_TRIP, (u32)reason);
+
+    g_FinalTargetRPM = 0.0f;
+    g_OutputVolt = 0.0f;
+    g_VoltActual = 0.0f;
+    Set_DAC_Safe(0);
+}
+
+u8 Try_Clear_Fault(void) {
+    if(g_UiState != UI_STATE_FAULT_LATCHED) return 0;
+    if(g_CurrentPress >= FAULT_CLEAR_BAR) {
+        printf("ERR:CLEAR_BLOCKED P=%.2f\n", g_CurrentPress);
+        return 0;
+    }
+    g_SafetyTripped = 0;
+    g_TripReason = TRIP_NONE;
+    g_TachFaultTimer = 0;
+    g_ForceTachTicks = 0;
+    g_TachProtActive = 0;
+    g_UiState = UI_STATE_STANDBY;
+    g_LcdModeDirty = 1;
+    Push_SOE(SOE_FAULT_ACK, (u32)(g_CurrentPress * 100.0f));
+    printf("OK:FAULT_CLEARED\n");
+    return 1;
+}
+
+void Start_Brewing(void) {
+    if(g_UiState != UI_STATE_STANDBY) return;
+    if(g_TotalSteps == 0) {
+        g_CurrentProfileIdx = 0;
+        Load_Profile_From_Database(0);
+    }
+    Init_Control_State();
+    g_IsFlushing = 0;
+    g_IsBrewing = 1;
+    g_UiState = UI_STATE_BREWING;
+    Push_SOE(SOE_BREW_START, (u32)g_CurrentProfileIdx);
+}
+
+void Start_Flush(void) {
+    if(g_UiState != UI_STATE_STANDBY) return;
+    Init_Control_State();
+    g_IsBrewing = 0;
+    g_IsFlushing = 1;
+    g_FlushTimerMs = 0;
+    g_TargetFlow = FLUSH_TARGET_FLOW;
+    g_UiState = UI_STATE_FLUSH;
+    Push_SOE(SOE_FLUSH_START, (u32)(FLUSH_TARGET_FLOW * 10.0f));
+}
+
+void Stop_Pump_To_Standby(SoeCode_t reason) {
+    u32 dur;
+    dur = g_IsFlushing ? g_FlushTimerMs : g_TotalBrewTimeMs;
+    g_IsBrewing = 0;
+    g_IsFlushing = 0;
+    g_TargetFlow = 0.0f;
+    g_OutputVolt = 0.0f;
+    g_VoltActual = 0.0f;
+    g_ForceTachTicks = 0;
+    g_TachProtActive = 0;
+    Set_DAC_Safe(0);
+    if(g_UiState != UI_STATE_FAULT_LATCHED) {
+        g_UiState = UI_STATE_STANDBY;
+    }
+    Push_SOE(reason, dur);
+}
+
 void Init_Recipe_Database(void) {
+    int i;
+    for(i = 0; i < MAX_PROFILES; i++) {
+        g_DatabaseTotalSteps[i] = 0;
+        g_DatabaseProfileNames[i][0] = '\0';
+    }
+
     /* 预设 01: Slayer */
     g_DatabaseTotalSteps[0] = 4;
     strcpy(g_DatabaseProfileNames[0], "01: SLAYER (LIGHT)");
@@ -591,18 +850,23 @@ void Init_Recipe_Database(void) {
 
 void Load_Profile_From_Database(u8 index) {
     int i;
+    if(index >= MAX_PROFILES) return;
     g_TotalSteps = g_DatabaseTotalSteps[index];
-    strcpy(g_ProfileName, g_DatabaseProfileNames[index]);
-    for(i = 0; i < g_TotalSteps; i++) {
+    strncpy(g_ProfileName, g_DatabaseProfileNames[index], 23);
+    g_ProfileName[23] = '\0';
+    for(i = 0; i < g_TotalSteps && i < MAX_RECIPE_STEPS; i++) {
         g_Recipe[i] = g_RecipeDatabase[index][i];
     }
 }
 
-void Save_Active_Recipe_To_Database(void) {
-    int i;
-    for(i = 0; i < g_TotalSteps; i++) {
-        g_RecipeDatabase[g_CurrentProfileIdx][i] = g_Recipe[i];
+u8 Find_Next_Valid_Profile(u8 current) {
+    u8 k;
+    u8 idx;
+    for(k = 1; k <= MAX_PROFILES; k++) {
+        idx = (u8)((current + k) % MAX_PROFILES);
+        if(g_DatabaseTotalSteps[idx] > 0) return idx;
     }
+    return current;
 }
 
 void Sequencer_Update(void) {
@@ -614,9 +878,7 @@ void Sequencer_Update(void) {
         g_CurrentStep++; 
         g_StepTimer = 0;
         if(g_CurrentStep >= g_TotalSteps) { 
-            g_IsBrewing = 0; 
-            g_UiState = UI_STATE_STANDBY;
-            g_ClearProgressFlag = 1; 
+            Stop_Pump_To_Standby(SOE_BREW_STOP);
             return; 
         }
         s = &g_Recipe[g_CurrentStep];
@@ -630,43 +892,74 @@ void Sequencer_Update(void) {
 /* ★ V46 继承：热桶计分源 = DAC 实际输出（≤2.15V），消除假过热 ★ */
 void Soft_Protection_Check(void) {
     float dac_v;
-    dac_v = g_OutputVolt;
-    if(dac_v > DAC_MAX_VOLT) dac_v = DAC_MAX_VOLT;
+    dac_v = Clamp_DAC_Volt(g_VoltActual);
     if(dac_v > HEAT_SAFE_VOLT) g_HeatBucket += (dac_v - HEAT_SAFE_VOLT) * LOOP_TIME_MS;
     else g_HeatBucket -= 0.05f * LOOP_TIME_MS;
     if(g_HeatBucket < 0) g_HeatBucket = 0;
     
     if(g_ProtectHeat && g_HeatBucket > HEAT_MAX_BUCKET) { 
-        g_SafetyTripped = 1; 
-        g_TripReason = TRIP_HEAT_BUCKET; 
+        Latch_Fault(TRIP_HEAT_BUCKET);
+        return;
     } 
     else if(g_ProtectOVP && g_CurrentPress >= MAX_SAFE_PRESSURE) { 
-        g_SafetyTripped = 1; 
-        g_TripReason = TRIP_OVER_PRESS; 
+        Latch_Fault(TRIP_OVER_PRESS);
+        return;
     }
     
     if(g_ProtectHP && g_HighPressTimer >= HP_PROTECT_MS) { 
-        g_SafetyTripped = 1; 
-        g_TripReason = TRIP_HP_TIMEOUT; 
+        Latch_Fault(TRIP_HP_TIMEOUT);
+        return;
     }
 }
 
-/* ★ 串口命令（V46 全部 + V47 f 测试注入）★
+/* 辅助：按逗号拆解串口字段（严格 C89） */
+static int Split_Comma(char *line, char *fields[], int max_fields) {
+    int count = 0;
+    char *p = line;
+    if(max_fields <= 0) return 0;
+    fields[count++] = p;
+    while(*p != '\0' && count < max_fields) {
+        if(*p == ',') {
+            *p = '\0';
+            fields[count++] = p + 1;
+        }
+        p++;
+    }
+    return count;
+}
+
+/* ★ 串口命令（保留全部 V47 命令 + 阶段 5 扩展）★
    m/M xxx   : 备忘录
    p1/p0     : 热保护 开/关
    o1/o0     : 过压保护 开/关
    h1/h0     : HP超时保护 开/关
-   fN        : 强制注入测速失效 N 秒（f3=3s, f5=5s, f0=恢复）—— 盲碗验证用
-   s/S       : 打印实时状态
-   其他字符  : 停机 */
+   fN        : 强制注入测速失效 N 秒
+   s/S       : 打印实时状态（含 DAC_CR/CAP/CNT/STATE/PROF）
+   B1/B0     : 萃取启停
+   W1/W0     : 手动冲洗启停（2.0 ml/s，最长 20s）
+   N0..N9    : 待机态切换预设
+   C         : 清除故障锁存（要求 P < 0.5 Bar）
+   Q         : 查询 SOE 环缓冲与最近故障录波
+   R,<prof>,<step>,<sFlow>,<eFlow>,<durMs>,<exitType>,<exitThr>,<stepName>
+   L,<prof>,<stepCount>,<profName>
+   其他字符  : 紧急停机 */
 void Parse_Serial_Command(void) {
     char cmd;
     u16 secs;
+    u16 len;
+    char *ptr;
+    char *toks[10];
+    int ntok;
+    int prof, step, exit_type, step_cnt;
+    float sflow, eflow, ethr;
+    u32 dur;
+
     if(USART_RX_STA & 0x8000) {
-        u16 len = USART_RX_STA & 0x3FFF; 
-        char *ptr = (char*)USART_RX_BUF; 
+        len = USART_RX_STA & 0x3FFF; 
+        ptr = (char*)USART_RX_BUF; 
         USART_RX_BUF[len] = '\0'; 
         cmd = ptr[0];
+
         if (cmd == 'm' || cmd == 'M') {
             strncpy(g_CustomMemo, ptr + 1, 31); 
             g_CustomMemo[31] = '\0'; 
@@ -686,18 +979,113 @@ void Parse_Serial_Command(void) {
             g_ForceTachTicks = (u16)(secs * 50u);   /* 20ms/tick */
             printf("TACH FAULT INJECT %us\n", secs);
         } else if (cmd == 's' || cmd == 'S') {
-            printf("ST:VER=V47 P=%.1fBar HB=%.0f/%d HEAT=%d OVP=%d HP=%d TACHF=%u INJ=%u TRIP=%d BREW=%d DAC_CR=0x%08lX CAP=%u CNT=%lu\n",
+            printf("ST:VER=V47 P=%.1fBar HB=%.0f/%d HEAT=%d OVP=%d HP=%d TACHF=%u INJ=%u TRIP=%d BREW=%d DAC_CR=0x%08lX CAP=%u CNT=%lu STATE=%d PROF=%d\n",
                    g_CurrentPress, g_HeatBucket, (int)HEAT_MAX_BUCKET,
                    g_ProtectHeat, g_ProtectOVP, g_ProtectHP,
                    g_TachFaultTimer, g_ForceTachTicks, g_TripReason, g_IsBrewing,
-                   (unsigned long)DAC->CR, (unsigned int)g_LastRawCap, (unsigned long)g_CapIrqCnt);
+                   (unsigned long)DAC->CR, (unsigned int)g_LastRawCap, (unsigned long)g_CapIrqCnt,
+                   (int)g_UiState, (int)g_CurrentProfileIdx);
+        } else if (cmd == 'B' || cmd == 'b') {
+            if(ptr[1] == '1') {
+                if(g_UiState == UI_STATE_STANDBY) { Start_Brewing(); printf("OK:B1\n"); }
+                else { printf("ERR:B1_STATE=%d\n", (int)g_UiState); }
+            } else if(ptr[1] == '0') {
+                if(g_IsBrewing || g_IsFlushing) Stop_Pump_To_Standby(g_IsFlushing ? SOE_FLUSH_STOP : SOE_BREW_STOP);
+                printf("OK:B0\n");
+            }
+        } else if (cmd == 'W' || cmd == 'w') {
+            if(ptr[1] == '1') {
+                if(g_UiState == UI_STATE_STANDBY) { Start_Flush(); printf("OK:W1\n"); }
+                else { printf("ERR:W1_STATE=%d\n", (int)g_UiState); }
+            } else if(ptr[1] == '0') {
+                if(g_IsFlushing) Stop_Pump_To_Standby(SOE_FLUSH_STOP);
+                printf("OK:W0\n");
+            }
+        } else if (cmd == 'N' || cmd == 'n') {
+            if(g_UiState != UI_STATE_STANDBY) {
+                printf("ERR:N_STATE=%d\n", (int)g_UiState);
+            } else if(ptr[1] >= '0' && ptr[1] <= '9') {
+                prof = (int)(ptr[1] - '0');
+                if(prof < MAX_PROFILES && g_DatabaseTotalSteps[prof] > 0) {
+                    g_CurrentProfileIdx = (u8)prof;
+                    Load_Profile_From_Database(g_CurrentProfileIdx);
+                    Push_SOE(SOE_PROF_CHG, (u32)g_CurrentProfileIdx);
+                    printf("OK:N%d\n", prof);
+                } else {
+                    printf("ERR:N_EMPTY\n");
+                }
+            }
+        } else if (cmd == 'C' || cmd == 'c') {
+            Try_Clear_Fault();
+        } else if (cmd == 'Q' || cmd == 'q') {
+            Emit_All_SOE();
+        } else if ((cmd == 'R' || cmd == 'r') && ptr[1] == ',') {
+            if(g_UiState != UI_STATE_STANDBY) {
+                printf("ERR:R_NOT_STANDBY\n");
+            } else {
+                ntok = Split_Comma(ptr, toks, 10);
+                if(ntok >= 8) {
+                    prof = atoi(toks[1]);
+                    step = atoi(toks[2]);
+                    sflow = (float)atof(toks[3]);
+                    eflow = (float)atof(toks[4]);
+                    dur = (u32)strtoul(toks[5], NULL, 10);
+                    exit_type = atoi(toks[6]);
+                    ethr = (float)atof(toks[7]);
+                    if(prof >= 0 && prof < MAX_PROFILES && step >= 0 && step < MAX_RECIPE_STEPS) {
+                        if(sflow < 0.0f) sflow = 0.0f;
+                        if(sflow > 6.0f) sflow = 6.0f;
+                        if(eflow < 0.0f) eflow = 0.0f;
+                        if(eflow > 6.0f) eflow = 6.0f;
+                        if(dur > 120000) dur = 120000;
+                        g_RecipeDatabase[prof][step].startFlow = sflow;
+                        g_RecipeDatabase[prof][step].endFlow = eflow;
+                        g_RecipeDatabase[prof][step].durationMs = dur;
+                        g_RecipeDatabase[prof][step].exitType = (exit_type == 1) ? EXIT_PRESS_GREATER : EXIT_TIME_ONLY;
+                        g_RecipeDatabase[prof][step].exitThreshold = ethr;
+                        if(ntok >= 9 && toks[8][0] != '\0') {
+                            strncpy(g_RecipeDatabase[prof][step].name, toks[8], 9);
+                            g_RecipeDatabase[prof][step].name[9] = '\0';
+                        } else {
+                            sprintf(g_RecipeDatabase[prof][step].name, "S%d", step + 1);
+                        }
+                        printf("OK:R,%d,%d\n", prof, step);
+                    } else {
+                        printf("ERR:R_RANGE\n");
+                    }
+                } else {
+                    printf("ERR:R_FMT\n");
+                }
+            }
+        } else if ((cmd == 'L' || cmd == 'l') && ptr[1] == ',') {
+            if(g_UiState != UI_STATE_STANDBY) {
+                printf("ERR:L_NOT_STANDBY\n");
+            } else {
+                ntok = Split_Comma(ptr, toks, 5);
+                if(ntok >= 3) {
+                    prof = atoi(toks[1]);
+                    step_cnt = atoi(toks[2]);
+                    if(prof >= 0 && prof < MAX_PROFILES && step_cnt >= 0 && step_cnt <= MAX_RECIPE_STEPS) {
+                        g_DatabaseTotalSteps[prof] = (u8)step_cnt;
+                        if(ntok >= 4 && toks[3][0] != '\0') {
+                            strncpy(g_DatabaseProfileNames[prof], toks[3], 23);
+                            g_DatabaseProfileNames[prof][23] = '\0';
+                        } else {
+                            sprintf(g_DatabaseProfileNames[prof], "PROFILE %02d", prof + 1);
+                        }
+                        if(prof == (int)g_CurrentProfileIdx && step_cnt > 0) {
+                            Load_Profile_From_Database((u8)prof);
+                        }
+                        printf("OK:L,%d,%d\n", prof, step_cnt);
+                    } else {
+                        printf("ERR:L_RANGE\n");
+                    }
+                } else {
+                    printf("ERR:L_FMT\n");
+                }
+            }
         } else {
-            g_IsBrewing = 0; 
-            Set_DAC_Safe(0); 
-            g_VoltActual = 0.0f;
-            g_ForceTachTicks = 0;
-            g_ClearProgressFlag = 1;
-            g_UiState = UI_STATE_STANDBY;
+            Stop_Pump_To_Standby(g_IsFlushing ? SOE_FLUSH_STOP : SOE_BREW_STOP);
         }
         USART_RX_STA = 0; 
     }
@@ -721,7 +1109,7 @@ void Set_DAC_Safe(float v) {
     u16 val;
     if(v > DAC_MAX_VOLT) v = DAC_MAX_VOLT;
     if(v < 0.0f) v = 0.0f;
-    else if(g_IsBrewing && v < DAC_MIN_VOLT) v = DAC_MIN_VOLT;
+    else if((g_IsBrewing || g_IsFlushing) && v < DAC_MIN_VOLT) v = DAC_MIN_VOLT;
     
     val = (u16)(v * 4095.0f / 3.3f); 
     DAC_SetChannel1Data(DAC_Align_12b_R, val);
@@ -737,125 +1125,112 @@ float Read_Pressure(void) {
     return (v - SENSOR_MIN_V) * SENSOR_MAX_BAR / (SENSOR_MAX_V - SENSOR_MIN_V);
 }
 
-/* ================= 9. 大屏 UI 渲染函数族 (800x480) ================= */
+/* ================= 9. 极简兜底与 SOE/故障录波屏 (4Hz，恢复真 20Hz 遥测) ================= */
 
 void Draw_UI_Static(void) {
-    LCD_Clear(WHITE); POINT_COLOR = BLACK;
-    LCD_ShowString(20, 20, 440, 24, 24, (u8*)"V47_GCC_TACH_PROT");
-    LCD_DrawLine(0, 60, 480, 60);       
-    LCD_DrawLine(0, 430, 480, 430);     
-    LCD_DrawLine(0, 680, 480, 680);     
-    POINT_COLOR = RED;
-    LCD_ShowString(20, 700, 440, 24, 24, "SERIAL MEMO:");
-}
-
-void Draw_Recipe_Info(void) {
-    int i; char buf[40];
-    LCD_Fill(0, 450, 480, 670, WHITE);
-    
-    if (g_UiState == UI_STATE_EDIT_MODE) {
-        POINT_COLOR = RED;
-        sprintf(buf, "[EDIT] %s", g_ProfileName);
-    } else {
-        POINT_COLOR = BLUE;
-        sprintf(buf, "%s", g_ProfileName);
-    }
-    LCD_ShowString(20, 450, 440, 24, 24, (u8*)buf);
-    
-    for(i = 0; i < g_TotalSteps; i++) {
-        if (g_UiState == UI_STATE_EDIT_MODE && i == g_EditCursorIdx) {
-            POINT_COLOR = RED; 
-            if(g_Recipe[i].exitType == EXIT_PRESS_GREATER) {
-                sprintf(buf, "> [%d] %-8s: %4.1fml > %3.1fB", i+1, g_Recipe[i].name, g_Recipe[i].startFlow, g_Recipe[i].exitThreshold);
-            } else {
-                sprintf(buf, "> [%d] %-8s: %4.1fml | %4.1fs", i+1, g_Recipe[i].name, g_Recipe[i].startFlow, (float)g_Recipe[i].durationMs/1000.0f);
-            }
-        } else {
-            POINT_COLOR = BLACK; 
-            if(g_Recipe[i].exitType == EXIT_PRESS_GREATER) {
-                sprintf(buf, "  [%d] %-8s: %4.1fml > %3.1fB", i+1, g_Recipe[i].name, g_Recipe[i].startFlow, g_Recipe[i].exitThreshold);
-            } else {
-                sprintf(buf, "  [%d] %-8s: %4.1fml | %4.1fs", i+1, g_Recipe[i].name, g_Recipe[i].startFlow, (float)g_Recipe[i].durationMs/1000.0f);
-            }
-        }
-        LCD_ShowString(20, 500 + i * 40, 440, 24, 24, (u8*)buf);
-    }
-}
-
-void Draw_Progress_Bars(void) {
-    u16 step_w, total_w;
-    float step_prog = 0.0f, total_prog = 0.0f;
-    u32 total_duration = 0, elapsed_duration = 0;
-    int i;
-    
-    if(!g_IsBrewing) return;
-    
-    if (g_Recipe[g_CurrentStep].durationMs > 0) {
-        step_prog = (float)g_StepTimer / (float)g_Recipe[g_CurrentStep].durationMs;
-    } else {
-        step_prog = 1.0f;
-    }
-    if(step_prog > 1.0f) step_prog = 1.0f;
-    step_w = (u16)(step_prog * 400.0f); 
-    
-    for(i=0; i<g_TotalSteps; i++) total_duration += g_Recipe[i].durationMs;
-    for(i=0; i<g_CurrentStep; i++) elapsed_duration += g_Recipe[i].durationMs;
-    elapsed_duration += g_StepTimer;
-    
-    if (total_duration > 0) {
-        total_prog = (float)elapsed_duration / (float)total_duration;
-    } else {
-        total_prog = 1.0f;
-    }
-    if(total_prog > 1.0f) total_prog = 1.0f;
-    total_w = (u16)(total_prog * 400.0f);
-    
-    LCD_Fill(40, 200, 40 + step_w, 240, GREEN);
-    if(step_w < 400) LCD_Fill(40 + step_w, 200, 440, 240, GRAY); 
-    LCD_DrawRectangle(39, 199, 441, 241);
-    
-    LCD_Fill(40, 280, 40 + total_w, 320, BLUE);
-    if(total_w < 400) LCD_Fill(40 + total_w, 280, 440, 320, GRAY);
-    LCD_DrawRectangle(39, 279, 441, 321);
+    LCD_Clear(WHITE);
+    POINT_COLOR = BLACK;
+    BACK_COLOR = WHITE;
+    LCD_ShowString(20, 16, 440, 24, 24, (u8*)"V47 SOE / FALLBACK DASH");
+    LCD_DrawLine(0, 52, 480, 52);
+    LCD_DrawLine(0, 340, 480, 340);
+    LCD_DrawLine(0, 650, 480, 650);
+    POINT_COLOR = BLUE;
+    LCD_ShowString(20, 668, 440, 24, 24, (u8*)"PE2:FLUSH PE3:BREW PE4:PROF/ACK");
 }
 
 void Update_LCD_Status(void) {
-    char buf[40]; char memo_buf[40];
-    
-    if (g_SafetyTripped) {
-        if (g_TripReason == TRIP_HEAT_BUCKET)      strcpy(buf, "ERR: HEAT BUCKET      ");
-        else if (g_TripReason == TRIP_OVER_PRESS)  strcpy(buf, "ERR: OVER PRESS!      ");
-        else if (g_TripReason == TRIP_HP_TIMEOUT)  strcpy(buf, "ERR: HP TIMEOUT!      ");
-        else if (g_TripReason == TRIP_HICCUP)      strcpy(buf, "ERR: TACH FAULT!      ");
-        else                                       strcpy(buf, "ERR: UNKNOWN SYS      ");
-        POINT_COLOR = RED; 
-    } else if (g_IsBrewing) {
-        sprintf(buf, "STATE: %-14s", g_Recipe[g_CurrentStep].name);
-        POINT_COLOR = BLUE; 
-    } else if (g_UiState == UI_STATE_EDIT_MODE) {
-        strcpy(buf, "STATE: EDIT MODE      ");
-        POINT_COLOR = RED; 
-    } else {
-        strcpy(buf, "STATE: STANDBY        ");
-        POINT_COLOR = BLACK; 
+    char buf[48];
+    u8 is_fault;
+    u8 i, start, pos, show_n;
+
+    is_fault = (u8)(g_UiState == UI_STATE_FAULT_LATCHED ? 1 : 0);
+    if(g_LcdModeDirty || g_LastLcdFaultMode != is_fault) {
+        g_LcdModeDirty = 0;
+        g_LastLcdFaultMode = is_fault;
+        Draw_UI_Static();
     }
-    LCD_ShowString(20, 80, 440, 24, 24, (u8*)buf);
-    
-    POINT_COLOR = BLACK;
-    sprintf(buf, "P:%5.1f Bar   F:%4.1f ml/s", g_CurrentPress, g_TargetFlow);
-    LCD_ShowString(20, 140, 440, 24, 24, (u8*)buf);
-    
-    POINT_COLOR = RED; 
-    if (g_IsBrewing) {
-        sprintf(buf, "TIME: %4.1f s   ", (float)g_TotalBrewTimeMs / 1000.0f);
+
+    BACK_COLOR = WHITE;
+
+    if(is_fault) {
+        POINT_COLOR = RED;
+        sprintf(buf, "FAULT: %-20s", Trip_Name(g_TripReason));
+        LCD_ShowString(20, 72, 440, 24, 24, (u8*)buf);
+
+        sprintf(buf, "NOW P:%5.2fB %s", g_CurrentPress,
+                (g_CurrentPress < FAULT_CLEAR_BAR) ? "[OK ACK]" : "[WAIT <0.5]");
+        LCD_ShowString(20, 118, 440, 24, 24, (u8*)buf);
+
+        POINT_COLOR = BLACK;
+        sprintf(buf, "SNAP P:%5.2fB RPM:%4.0f/%4.0f",
+                g_FaultSnap.press, g_FaultSnap.rpm, g_FaultSnap.targetRpm);
+        LCD_ShowString(20, 178, 440, 24, 24, (u8*)buf);
+
+        sprintf(buf, "VA:%4.2fV VC:%4.2fV HB:%4.0f ",
+                g_FaultSnap.vAct, g_FaultSnap.vCmd, g_FaultSnap.heatBucket);
+        LCD_ShowString(20, 218, 440, 24, 24, (u8*)buf);
+
+        sprintf(buf, "DAC:%08lX C:%u N:%lu ",
+                (unsigned long)g_FaultSnap.dacCr,
+                (unsigned int)g_FaultSnap.lastCap,
+                (unsigned long)g_FaultSnap.capCnt);
+        LCD_ShowString(20, 258, 440, 24, 24, (u8*)buf);
+
+        POINT_COLOR = RED;
+        LCD_ShowString(20, 300, 440, 24, 24, (u8*)"HOLD PE4 1s OR WEB C TO CLEAR ");
     } else {
-        strcpy(buf, "TIME:  0.0 s   "); 
+        if(g_UiState == UI_STATE_BREWING) {
+            POINT_COLOR = BLUE;
+            sprintf(buf, "STATE: BREW S%-2d %-12s", (int)g_CurrentStep, g_Recipe[g_CurrentStep].name);
+        } else if(g_UiState == UI_STATE_FLUSH) {
+            POINT_COLOR = GREEN;
+            sprintf(buf, "STATE: FLUSH %4.1f / 20.0s   ", (float)g_FlushTimerMs / 1000.0f);
+        } else {
+            POINT_COLOR = BLACK;
+            strcpy(buf, "STATE: STANDBY               ");
+        }
+        LCD_ShowString(20, 72, 440, 24, 24, (u8*)buf);
+
+        POINT_COLOR = BLUE;
+        sprintf(buf, "PROF[%d]: %-20s", (int)g_CurrentProfileIdx, g_ProfileName);
+        LCD_ShowString(20, 118, 440, 24, 24, (u8*)buf);
+
+        POINT_COLOR = BLACK;
+        sprintf(buf, "P:%5.2f Bar   F:%4.1f ml/s   ", g_CurrentPress, g_TargetFlow);
+        LCD_ShowString(20, 178, 440, 24, 24, (u8*)buf);
+
+        sprintf(buf, "RPM:%4.0f/%4.0f  VA:%4.2fV     ", g_CurrentRPM, g_FinalTargetRPM, Clamp_DAC_Volt(g_VoltActual));
+        LCD_ShowString(20, 218, 440, 24, 24, (u8*)buf);
+
+        sprintf(buf, "T:%5.1fs  DAC:%08lX      ",
+                (float)(g_IsFlushing ? g_FlushTimerMs : g_TotalBrewTimeMs) / 1000.0f,
+                (unsigned long)DAC->CR);
+        LCD_ShowString(20, 258, 440, 24, 24, (u8*)buf);
+
+        sprintf(buf, "TACHF:%3u CAP:%5u         ", (unsigned int)g_TachFaultTimer, (unsigned int)g_LastRawCap);
+        LCD_ShowString(20, 298, 440, 24, 24, (u8*)buf);
     }
-    LCD_ShowString(140, 360, 200, 24, 24, (u8*)buf); 
-    
+
+    /* 下半区：SOE 简报（默认最新 3 条，长按 PE4 可看最多 7 条） */
     POINT_COLOR = BLACK;
-    sprintf(memo_buf, "%-35s", g_CustomMemo);
-    LCD_ShowString(20, 740, 440, 24, 24, (u8*)memo_buf);
+    show_n = g_ShowSoePage ? 7 : 3;
+    if(show_n > g_SoeCount) show_n = g_SoeCount;
+    LCD_ShowString(20, 360, 440, 24, 24, (u8*)(g_ShowSoePage ? "SOE LOG (LAST 7):            " : "SOE LOG (LAST 3):            "));
+
+    start = (u8)((g_SoeHead + SOE_BUF_SIZE - show_n) % SOE_BUF_SIZE);
+    for(i = 0; i < show_n; i++) {
+        pos = (u8)((start + show_n - 1 - i) % SOE_BUF_SIZE);
+        sprintf(buf, "#%-3lu C:%2d A:%-6lu T:%-7lu",
+                (unsigned long)g_SoeBuf[pos].seq,
+                (int)g_SoeBuf[pos].code,
+                (unsigned long)g_SoeBuf[pos].arg,
+                (unsigned long)g_SoeBuf[pos].sysMs);
+        LCD_ShowString(20, 396 + i * 32, 440, 24, 24, (u8*)buf);
+    }
+
+    sprintf(buf, "MEMO: %-26s", g_CustomMemo);
+    LCD_ShowString(20, 710, 440, 24, 24, (u8*)buf);
 }
 
 /* ================= 10. 硬件初始化 ================= */

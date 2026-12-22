@@ -20,6 +20,10 @@ constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 12000;
 constexpr uint32_t ROLLBACK_CONFIRM_DELAY_MS = 10000;
 constexpr uint32_t SIM_INTERVAL_MS = 50;  // 20 Hz
 
+constexpr int MAX_PROFILES = 10;
+constexpr int MAX_RECIPE_STEPS = 15;
+constexpr const char* PROFILES_PATH = "/profiles.json";
+
 // ============================================================================
 // Telemetry State (20 Hz frame from STM32 or Simulator)
 // ============================================================================
@@ -30,6 +34,7 @@ struct TelemetryFrame {
     float    rpm         = 0.0f;
     float    targetRpm   = 0.0f;
     float    volt        = 0.0f;
+    float    voltAct     = 0.0f;
     int      isBrewing   = 0;
     int      step        = 0;
     int      trip        = 0;
