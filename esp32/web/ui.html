@@ -354,6 +354,10 @@
   .tag-group{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;}
   .tag-btn{padding:5px 10px;font-size:.78rem;border-radius:999px;border:1px solid var(--line);background:var(--card2);color:var(--txt);cursor:pointer;min-height:auto;}
   .tag-btn.active{background:var(--p);color:#fff;border-color:var(--p);}
+  @keyframes flushPulse{0%,100%{box-shadow:0 0 0 0 rgba(88,166,255,.55);}50%{box-shadow:0 0 0 8px rgba(88,166,255,0);}}
+  @keyframes flushDrop{0%,100%{transform:translateY(0);}50%{transform:translateY(2px);}}
+  .btn-flushing{background:#1f6feb!important;border-color:#58a6ff!important;color:#fff!important;animation:flushPulse 1.2s ease-in-out infinite;}
+  .btn-flushing svg{animation:flushDrop .7s ease-in-out infinite;}
   .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:10px;}
   .bits{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;text-align:center;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.8rem;}
   .bit{padding:10px 4px;border-radius:8px;border:1px solid var(--line);background:var(--card2);transition:all .2s ease;}
@@ -528,7 +532,7 @@
 
       <div class="card">
         <div class="card-hd">
-          <span>配方虚线 + 遥测实线 叠合主图（t = 0..总时长）</span>
+          <span>萃取曲线</span>
           <div class="row">
             <button id="btnAxisP" class="sm toggle on" onclick="toggleAxis('p')">左轴: 压力</button>
             <button id="btnAxisF" class="sm toggle on-f" onclick="toggleAxis('f')">右轴: 流量</button>
@@ -580,18 +584,22 @@
             <svg class="ms-ico sm fill" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
             <span>急停/停止 (B0)</span>
           </button>
-          <button id="btnFlushOn" class="primary" onclick="sendCmd('W1')">
+          <button id="btnFlush" class="primary" onclick="toggleFlush()">
             <svg class="ms-ico sm" viewBox="0 0 24 24"><path d="M12 3s6 6.4 6 11a6 6 0 1 1-12 0c0-4.6 6-11 6-11z"/></svg>
-            <span>冲洗 2.0ml/s (W1)</span>
-          </button>
-          <button id="btnFlushOff" onclick="sendCmd('W0')">
-            <svg class="ms-ico sm" viewBox="0 0 24 24"><path d="M12 3s6 6.4 6 11a6 6 0 0 1-.8 3M4 4l16 16M8.5 8.5A12 12 0 0 0 6 14a6 6 0 0 0 9.5 4.8"/></svg>
-            <span>停冲洗 (W0)</span>
+            <span id="flushLbl">冲洗 2.0ml/s</span>
           </button>
           <button id="btnSim" onclick="toggleSim()">
             <svg class="ms-ico sm" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
             <span>25Hz 仿真</span>
           </button>
+          <select id="simMode" onchange="onSimModeChange(this.value)" style="min-height:46px;">
+            <option value="normal">标准 Slayer</option>
+            <option value="blind">盲碗死堵</option>
+            <option value="channel">通道喷溅</option>
+            <option value="coarse">研磨过粗</option>
+            <option value="fine">研磨过细</option>
+            <option value="fault">保护跳闸</option>
+          </select>
           <select id="quickProf" onchange="switchProfileCmd(this.value)" style="min-height:46px;"></select>
           <button onclick="sendCmd('S')">
             <svg class="ms-ico sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg>
@@ -1918,9 +1926,31 @@ function switchProfileCmd(idx) {
   sendCmd('N' + activeProfIdx);
 }
 
+let flushOn = false;
+function syncFlushBtn() {
+  const b = document.getElementById('btnFlush');
+  const lbl = document.getElementById('flushLbl');
+  if (!b || !lbl) return;
+  b.classList.toggle('btn-flushing', flushOn);
+  lbl.textContent = flushOn ? '冲洗中…点击停止' : '冲洗 2.0ml/s';
+}
+function toggleFlush() {
+  flushOn = !flushOn;
+  syncFlushBtn();
+  sendCmd(flushOn ? 'W1' : 'W0');
+}
+
 function toggleSim() {
-  fetch(`${espBase()}/api/sim?on=${simOn ? 0 : 1}`)
+  const mode = document.getElementById('simMode').value || 'normal';
+  fetch(`${espBase()}/api/sim?on=${simOn ? 0 : 1}&mode=${encodeURIComponent(mode)}`)
     .then(r => r.text()).then(t => log(t)).catch(e => log('Sim 错误: ' + e));
+}
+
+function onSimModeChange(mode) {
+  if (simOn) {
+    fetch(`${espBase()}/api/sim?on=1&mode=${encodeURIComponent(mode)}`)
+      .then(r => r.text()).then(t => log(t)).catch(e => log('Sim 切换错误: ' + e));
+  }
 }
 
 function refreshStatus(manual) {

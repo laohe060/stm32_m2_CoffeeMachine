@@ -31,6 +31,7 @@ wifi_power_t g_txPowerEnum = WIFI_POWER_8_5dBm;
 
 TelemetryFrame g_tf;
 bool g_simEnabled = false;
+String g_simMode = "normal";
 bool g_uartPaused = false;
 bool g_apActive = false;
 bool g_otaRollbackConfirmed = false;
@@ -670,49 +671,150 @@ void stepSimulator() {
     g_lastSimMs = now;
 
     uint32_t elapsed = now - g_simStartMs;
-    // 28s cycle: 0..24s brewing, 24..28s idle
-    uint32_t cycle = elapsed % 28000;
+    uint32_t cycleLen = (g_simMode == "fault") ? 16000 : 28000;
+    uint32_t brewLen  = (g_simMode == "fault") ? 12000 : 24000;
+    uint32_t cycle = elapsed % cycleLen;
 
     TelemetryFrame sim;
     sim.lastRxMs = now;
     sim.trip = 0;
+    sim.arbMode = 0;
 
-    if (cycle < 24000) {
+    if (cycle < brewLen) {
         sim.isBrewing = 1;
         sim.brewMs = cycle;
-        if (cycle < 4000) {
-            // Pre-infusion
-            sim.step = 1;
-            sim.targetFlow = 3.5f;
-            sim.press = 0.5f + 2.0f * (cycle / 4000.0f);
-            sim.targetRpm = 900.0f;
-            sim.rpm = 880.0f + random(-15, 16);
-        } else if (cycle < 9000) {
-            // Pressure ramp to 8.8 Bar
-            sim.step = 2;
-            sim.targetFlow = 2.5f;
-            float k = (cycle - 4000) / 5000.0f;
-            sim.press = 2.5f + 6.3f * k;
-            sim.targetRpm = 1400.0f + 400.0f * k;
+        if (g_simMode == "blind") {
+            if (cycle < 2500) {
+                sim.step = 0; sim.targetFlow = 3.0f;
+                sim.press = 0.2f + 3.2f * (cycle / 2500.0f);
+                sim.targetRpm = 1150.0f + 250.0f * (cycle / 2500.0f);
+            } else if (cycle < 6000) {
+                float k = (cycle - 2500) / 3500.0f;
+                sim.step = 1; sim.targetFlow = 2.0f + 0.5f * k;
+                sim.press = 3.4f + 5.4f * k;
+                sim.targetRpm = 1400.0f + 550.0f * k;
+            } else if (cycle < 21000) {
+                sim.step = 2; sim.targetFlow = 2.5f;
+                sim.press = 8.80f + random(-8, 9) * 0.01f;
+                sim.targetRpm = 1960.0f;
+                sim.arbMode = 1;
+            } else {
+                sim.step = 3; sim.targetFlow = 1.5f;
+                sim.press = 8.76f + random(-6, 7) * 0.01f;
+                sim.targetRpm = 1930.0f;
+                sim.arbMode = 1;
+            }
+            sim.rpm = sim.targetRpm + random(-18, 19);
+        } else if (g_simMode == "channel") {
+            if (cycle < 3000) {
+                sim.step = 0; sim.targetFlow = 2.5f;
+                sim.press = 0.3f + 2.2f * (cycle / 3000.0f);
+                sim.targetRpm = 1050.0f;
+            } else if (cycle < 8000) {
+                float k = (cycle - 3000) / 5000.0f;
+                sim.step = 1; sim.targetFlow = 1.2f + 1.0f * k;
+                sim.press = 2.5f + 4.8f * k;
+                sim.targetRpm = 1150.0f + 600.0f * k;
+            } else {
+                sim.step = 2; sim.targetFlow = 2.6f;
+                float p = 8.4f + random(-6, 7) * 0.01f;
+                float r = 1820.0f;
+                if (cycle >= 11500 && cycle < 13000) {
+                    p -= 2.3f; r += 260.0f;
+                } else if (cycle >= 16800 && cycle < 18200) {
+                    p -= 1.8f; r += 220.0f;
+                }
+                sim.press = p;
+                sim.targetRpm = r;
+                if (p >= 8.3f) sim.arbMode = 1;
+            }
             sim.rpm = sim.targetRpm + random(-20, 21);
-        } else if (cycle < 18000) {
-            // Flat 8.8 Bar extraction
-            sim.step = 3;
-            sim.targetFlow = 2.0f;
-            sim.press = 8.8f + (random(-10, 11) * 0.01f);
-            sim.targetRpm = 1650.0f;
-            sim.rpm = 1650.0f + random(-15, 16);
-        } else {
-            // Decline
-            sim.step = 4;
-            sim.targetFlow = 1.6f;
-            float k = (cycle - 18000) / 6000.0f;
-            sim.press = 8.8f - 3.0f * k;
-            sim.targetRpm = 1650.0f - 450.0f * k;
+        } else if (g_simMode == "coarse") {
+            if (cycle < 4000) {
+                sim.step = 0; sim.targetFlow = 3.0f;
+                sim.press = 0.2f + 1.0f * (cycle / 4000.0f);
+                sim.targetRpm = 1080.0f;
+            } else if (cycle < 10000) {
+                float k = (cycle - 4000) / 6000.0f;
+                sim.step = 1; sim.targetFlow = 2.0f + 1.2f * k;
+                sim.press = 1.2f + 3.6f * k;
+                sim.targetRpm = 1200.0f + 450.0f * k;
+            } else {
+                sim.step = 2; sim.targetFlow = 3.2f;
+                sim.press = 5.1f - 0.6f * ((cycle - 10000) / 14000.0f) + random(-8, 9) * 0.01f;
+                sim.targetRpm = 1620.0f;
+            }
+            sim.rpm = sim.targetRpm + random(-18, 19);
+        } else if (g_simMode == "fine") {
+            if (cycle < 2200) {
+                sim.step = 0; sim.targetFlow = 2.5f;
+                sim.press = 0.5f + 4.5f * (cycle / 2200.0f);
+                sim.targetRpm = 1350.0f;
+            } else if (cycle < 4500) {
+                float k = (cycle - 2200) / 2300.0f;
+                sim.step = 1; sim.targetFlow = 2.2f;
+                sim.press = 5.0f + 3.8f * k;
+                sim.targetRpm = 1650.0f + 430.0f * k;
+            } else {
+                sim.step = 2; sim.targetFlow = 2.5f;
+                sim.press = 8.85f + random(-6, 7) * 0.01f;
+                sim.targetRpm = 2080.0f;
+                sim.arbMode = 1;
+            }
+            sim.rpm = sim.targetRpm + random(-16, 17);
+            sim.volt = (sim.arbMode == 1) ? (2.32f + random(-4, 5) * 0.01f) : (0.55f + (sim.rpm / 2500.0f) * 2.2f);
+            sim.voltAct = (sim.volt > 2.15f) ? 2.15f : sim.volt;
+        } else if (g_simMode == "fault") {
+            if (cycle < 4000) {
+                sim.step = 0; sim.targetFlow = 3.0f;
+                sim.press = 0.5f + 3.0f * (cycle / 4000.0f);
+                sim.targetRpm = 1200.0f;
+            } else if (cycle < 11400) {
+                float k = (cycle - 4000) / 7400.0f;
+                sim.step = 1; sim.targetFlow = 2.8f;
+                sim.press = 3.5f + 5.6f * k;
+                sim.targetRpm = 1400.0f + 650.0f * k;
+                if (sim.press >= 8.7f) sim.arbMode = 1;
+            } else {
+                sim.step = 2; sim.targetFlow = 2.8f;
+                sim.press = 9.52f;
+                sim.targetRpm = 2120.0f;
+                sim.trip = 2;
+                sim.arbMode = 1;
+            }
             sim.rpm = sim.targetRpm + random(-15, 16);
+        } else {
+            if (cycle < 3000) {
+                sim.step = 0; sim.targetFlow = 3.0f;
+                sim.press = 0.3f + 1.8f * (cycle / 3000.0f);
+                sim.targetRpm = 1000.0f;
+                sim.rpm = 980.0f + random(-15, 16);
+            } else if (cycle < 10500) {
+                float k = (cycle - 3000) / 7500.0f;
+                sim.step = 1; sim.targetFlow = 1.1f + 0.9f * k;
+                sim.press = 2.1f + 3.4f * k;
+                sim.targetRpm = 1020.0f + 520.0f * k;
+                sim.rpm = sim.targetRpm + random(-18, 19);
+            } else if (cycle < 20000) {
+                sim.step = 2; sim.targetFlow = 2.6f;
+                float k = (cycle - 10500) / 2500.0f;
+                sim.press = (k < 1.0f) ? (5.5f + 3.3f * k) : (8.80f + random(-8, 9) * 0.01f);
+                sim.targetRpm = (k < 1.0f) ? (1540.0f + 380.0f * k) : 1920.0f;
+                sim.rpm = sim.targetRpm + random(-16, 17);
+                if (sim.press >= 8.70f) sim.arbMode = 1;
+            } else {
+                sim.step = 3; sim.targetFlow = 1.6f;
+                float k = (cycle - 20000) / 4000.0f;
+                sim.press = 8.80f - 3.2f * k;
+                sim.targetRpm = 1920.0f - 520.0f * k;
+                sim.rpm = sim.targetRpm + random(-15, 16);
+                sim.arbMode = 0;
+            }
         }
-        sim.volt = 0.55f + (sim.rpm / 2500.0f) * 2.2f;
-        sim.voltAct = (sim.volt > 2.15f) ? 2.15f : sim.volt;
+        if (g_simMode != "fine") {
+            sim.volt = 0.55f + (sim.rpm / 2500.0f) * 2.2f;
+            sim.voltAct = (sim.volt > 2.15f) ? 2.15f : sim.volt;
+        }
     } else {
         sim.isBrewing = 0;
         sim.brewMs = 0;
@@ -840,6 +942,7 @@ void setupWebAndOta() {
         doc["rssi"]     = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
         doc["txpwr"]    = cfgTxPwr;
         doc["sim"]      = g_simEnabled ? 1 : 0;
+        doc["sim_mode"] = g_simMode;
         doc["nas_up"]   = cfgNasUp;
         doc["nas_ver"]  = cfgNasVer;
         doc["synced"]   = g_profilesSynced ? 1 : 0;
@@ -866,11 +969,20 @@ void setupWebAndOta() {
     });
 
     server.on("/api/sim", HTTP_GET, []() {
+        if (server.hasArg("mode")) {
+            String m = server.arg("mode");
+            m.trim();
+            m.toLowerCase();
+            if (m == "normal" || m == "blind" || m == "channel" || m == "coarse" || m == "fine" || m == "fault") {
+                g_simMode = m;
+                g_simStartMs = millis();
+            }
+        }
         if (server.hasArg("on")) {
             g_simEnabled = (server.arg("on") == "1");
             if (g_simEnabled) g_simStartMs = millis();
         }
-        String msg = String("Simulator ") + (g_simEnabled ? "ON" : "OFF");
+        String msg = String("Simulator ") + (g_simEnabled ? "ON" : "OFF") + " (" + g_simMode + ")";
         broadcastInfo(msg);
         sendCorsHeaders();
         server.send(200, "text/plain", msg);
