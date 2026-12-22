@@ -392,7 +392,7 @@
       <span class="lbl">逻辑与互锁</span>
     </button>
     <button class="nav-btn" data-page="recipes" onclick="showPage('recipes')">
-      <span class="ico">🧪</span><span class="lbl">配方管理</span>
+      <span class="ico"><svg class="ms-ico" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/><path d="M7.5 15h9"/></svg></span><span class="lbl">配方管理</span>
     </button>
     <button class="nav-btn" data-page="soe" onclick="showPage('soe')">
       <span class="ico"><svg class="ms-ico" viewBox="0 0 24 24"><path d="M9 4h6v3H9z"/><path d="M6 6H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1h-1"/><path d="M8 12h8M8 16h5"/></svg></span>
@@ -439,6 +439,7 @@
             <button id="btnShowVa" class="sm toggle on-va" onclick="toggleAux('va')">Vact</button>
             <button id="btnShowVc" class="sm toggle" onclick="toggleAux('vc')">Vcmd</button>
             <button id="btnShowRpm" class="sm toggle" onclick="toggleAux('rpm')">RPM</button>
+            <button id="btnShowArb" class="sm toggle on" onclick="toggleAux('arb')">仲裁</button>
             <button id="btnSmooth" class="sm toggle on" onclick="toggleSmooth()">平滑插值: 开</button>
             <button class="sm" onclick="clearTrace()">
               <svg class="ms-ico sm" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
@@ -829,6 +830,7 @@ let showAxisF = true;
 let showVa = true;
 let showVc = false;
 let showRpm = false;
+let showArb = true;
 let smoothEnabled = true;
 
 // Telemetry state
@@ -1037,6 +1039,7 @@ function toggleAux(which) {
   if (which === 'va') { showVa = !showVa; document.getElementById('btnShowVa').classList.toggle('on-va', showVa); }
   if (which === 'vc') { showVc = !showVc; document.getElementById('btnShowVc').classList.toggle('on-vc', showVc); }
   if (which === 'rpm') { showRpm = !showRpm; document.getElementById('btnShowRpm').classList.toggle('on-rpm', showRpm); }
+  if (which === 'arb') { showArb = !showArb; document.getElementById('btnShowArb').classList.toggle('on', showArb); }
 }
 
 function toggleSmooth() {
@@ -1271,6 +1274,43 @@ function drawMainChart(now) {
     ctx.restore();
   }
 
+  if (showArb && trace.length > 0) {
+    // Shaded background band + transition markers for Min-Max arbitration (0=FLOW, 1=PRESS_OPV)
+    const getArb = d => (d.m === 0 || d.m === 1) ? d.m : (d.p >= 8.70 ? 1 : 0);
+    ctx.save();
+    let segStart = 0;
+    let prevM = getArb(trace[0]);
+    for (let i = 1; i <= trace.length; i++) {
+      const isEnd = (i === trace.length);
+      const currM = isEnd ? prevM : getArb(trace[i]);
+      if (isEnd || currM !== prevM) {
+        if (prevM === 1) {
+          const x0 = padL + Math.min(1, Math.max(0, trace[segStart].t / totalMs)) * pw;
+          const x1 = padL + Math.min(1, Math.max(0, trace[i - 1].t / totalMs)) * pw;
+          ctx.fillStyle = 'rgba(248,81,73,0.13)';
+          ctx.fillRect(x0, padT, Math.max(1.5 * dpr, x1 - x0), ph);
+        }
+        if (!isEnd) {
+          const tx = padL + Math.min(1, Math.max(0, trace[i].t / totalMs)) * pw;
+          const ty = padT + ph - (Math.min(10, Math.max(0, trace[i].p)) / 10) * ph;
+          ctx.strokeStyle = currM === 1 ? 'rgba(248,81,73,0.65)' : 'rgba(63,185,80,0.65)';
+          ctx.lineWidth = 1.1 * dpr;
+          ctx.setLineDash([4 * dpr, 3 * dpr]);
+          ctx.beginPath(); ctx.moveTo(tx, padT); ctx.lineTo(tx, padT + ph); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = currM === 1 ? '#f85149' : '#3fb950';
+          ctx.beginPath(); ctx.arc(tx, ty, 4.2 * dpr, 0, Math.PI * 2); ctx.fill();
+          ctx.font = `600 ${Math.round(9.5 * dpr)}px system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText(currM === 1 ? 'OPV' : 'FLOW', tx, Math.max(padT + 11 * dpr, ty - 8 * dpr));
+          segStart = i;
+          prevM = currM;
+        }
+      }
+    }
+    ctx.restore();
+  }
+
   if (showAxisF) plotSeries(d => d.f, 6, pal.f, 2.2, false);
   if (showAxisP) plotSeries(d => d.p, 10, pal.p, 2.6, false);
   if (showVa)    plotSeries(d => d.va, 3.0, pal.va, 1.8, false);
@@ -1348,6 +1388,11 @@ function drawMainChart(now) {
         rows.push(`<div class="tip-r"><span style="color:var(--rpm)">RPM</span><strong>${Math.round(sample.rpm)}</strong></div>`);
         const y = padT + ph - (Math.min(2500, Math.max(0, sample.rpm)) / 2500) * ph;
         ctx.fillStyle = '#39c5cf'; ctx.beginPath(); ctx.arc(hx, y, 3.5 * dpr, 0, Math.PI * 2); ctx.fill();
+      }
+      if (showArb && sample) {
+        const am = (sample.m === 0 || sample.m === 1) ? sample.m : (sample.p >= 8.70 ? 1 : 0);
+        const amColor = am === 1 ? '#f85149' : '#3fb950';
+        rows.push(`<div class="tip-r"><span style="color:${amColor}">仲裁模式</span><strong>${am === 1 ? 'PRESS_OPV' : 'FLOW'}</strong></div>`);
       }
 
       if (rows.length > 0) {

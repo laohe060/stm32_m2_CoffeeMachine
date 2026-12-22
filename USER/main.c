@@ -209,6 +209,7 @@ volatile float g_CurrentPress = 0.0f, g_TargetFlow = 0.0f;
 volatile float g_CurrentRPM = 0.0f, g_OutputVolt = 0.0f;  
 volatile float g_FlowModelRPM_Ramped = 0.0f; 
 volatile float g_PressureLimitRPM = 0.0f, g_FinalTargetRPM = 0.0f;      
+volatile u8 g_ArbMode = 0; /* 0=FLOW, 1=PRESS_OPV */
 
 /* 电压 Slew 实际输出（喂 DAC）*/
 volatile float g_VoltActual = 0.0f;
@@ -233,6 +234,7 @@ typedef struct {
     u8    isBrewing;
     u8    step;
     u8    trip;
+    u8    arbMode;
 } TelemetrySnap_t;
 
 volatile u16 g_Capture_Val = 0; 
@@ -406,10 +408,11 @@ int main(void)
             snap.isBrewing  = g_TelemetrySnap.isBrewing;
             snap.step       = g_TelemetrySnap.step;
             snap.trip       = g_TelemetrySnap.trip;
+            snap.arbMode    = g_TelemetrySnap.arbMode;
             g_TelemetryPending = 0;
             __enable_irq();
 
-            sprintf(tx_buf, "D,%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%d,%d,%d,%.2f",
+            sprintf(tx_buf, "D,%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%d,%d,%d,%.2f,%d",
                     (unsigned long)snap.brewMs,
                     snap.press,
                     snap.targetFlow,
@@ -419,7 +422,8 @@ int main(void)
                     (int)snap.isBrewing,
                     (int)snap.step,
                     (int)snap.trip,
-                    snap.vAct);
+                    snap.vAct,
+                    (int)snap.arbMode);
             Print_With_Xor(tx_buf);
         }
 
@@ -518,11 +522,13 @@ void Execute_Control_Core_20ms(void) {
 
         /* 3.5 双向无扰仲裁 (Min-Max) */
         if (g_FlowModelRPM_Ramped < press_limit_output) {
+            g_ArbMode = 0; /* FLOW */
             g_FinalTargetRPM = g_FlowModelRPM_Ramped;
             g_PressIntegral = g_FlowModelRPM_Ramped - (p_error * P_PID_KP);
             if(g_PressIntegral > MAX_SAFE_RPM) g_PressIntegral = MAX_SAFE_RPM;
             if(g_PressIntegral < 0.0f)         g_PressIntegral = 0.0f;
         } else {
+            g_ArbMode = 1; /* PRESS_OPV */
             g_FinalTargetRPM = press_limit_output;
             g_PressIntegral += p_error * P_PID_KI;
             if(g_PressIntegral > MAX_SAFE_RPM) g_PressIntegral = MAX_SAFE_RPM;
@@ -590,6 +596,7 @@ void Execute_Control_Core_20ms(void) {
         Apply_Volt_Slew();
 
     } else {
+        g_ArbMode = 0;
         g_FlowModelRPM_Ramped = 0.0f; 
         g_FinalTargetRPM = 0.0f; 
         g_OutputVolt = 0.0f; 
@@ -656,6 +663,7 @@ void TIM4_IRQHandler(void) {
                 g_TelemetrySnap.isBrewing  = g_IsBrewing;
                 g_TelemetrySnap.step       = g_CurrentStep;
                 g_TelemetrySnap.trip       = (u8)g_TripReason;
+                g_TelemetrySnap.arbMode    = g_ArbMode;
                 g_TelemetryPending = 1;
             }
         }

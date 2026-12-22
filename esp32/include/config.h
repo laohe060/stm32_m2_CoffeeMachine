@@ -38,5 +38,6 @@ struct TelemetryFrame {
     int      isBrewing   = 0;
     int      step        = 0;
     int      trip        = 0;
+    int      arbMode     = 0;  // 0=FLOW, 1=PRESS_OPV
     uint32_t lastRxMs    = 0;
 };

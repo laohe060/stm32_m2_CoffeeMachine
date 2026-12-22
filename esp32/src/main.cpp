@@ -93,6 +93,7 @@ void broadcastTelemetry(const TelemetryFrame& tf) {
     doc["b"]    = tf.isBrewing;
     doc["s"]    = tf.step;
     doc["e"]    = tf.trip;
+    doc["m"]    = tf.arbMode;
     doc["sim"]  = g_simEnabled ? 1 : 0;
 
     String out;
@@ -166,7 +167,7 @@ void handleShotRecording(const TelemetryFrame& tf) {
         g_shotMaxPress = 0.0f;
         g_shotHpFrames = 0;
         if (g_shotFile) {
-            g_shotFile.println("t,p,f,rpm,trpm,v,va,b,s,e");
+            g_shotFile.println("t,p,f,rpm,trpm,v,va,b,s,e,m");
             g_shotRecording = true;
             Serial.println("[SHOT] Recording started");
         }
@@ -177,10 +178,10 @@ void handleShotRecording(const TelemetryFrame& tf) {
         if (tf.press > g_shotMaxPress) g_shotMaxPress = tf.press;
         if (tf.press >= SHOT_HP_THRESHOLD_BAR) g_shotHpFrames++;
 
-        g_shotFile.printf("%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%.2f,%d,%d,%d\n",
+        g_shotFile.printf("%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%.2f,%d,%d,%d,%d\n",
                           static_cast<unsigned long>(tf.brewMs),
                           tf.press, tf.targetFlow, tf.rpm, tf.targetRpm,
-                          tf.volt, tf.voltAct, tf.isBrewing, tf.step, tf.trip);
+                          tf.volt, tf.voltAct, tf.isBrewing, tf.step, tf.trip, tf.arbMode);
     }
 
     if (g_prevBrewing == 1 && tf.isBrewing == 0 && g_shotRecording) {
@@ -266,6 +267,11 @@ bool parseTelemetryLine(const String& rawLine, TelemetryFrame& out) {
         out.voltAct = f[10].toFloat();
     } else {
         out.voltAct = (out.volt > 2.15f) ? 2.15f : (out.volt < 0.0f ? 0.0f : out.volt);
+    }
+    if (count >= 12) {
+        out.arbMode = f[11].toInt();
+    } else {
+        out.arbMode = (out.press >= 8.70f) ? 1 : 0;
     }
     out.lastRxMs   = millis();
     return true;
