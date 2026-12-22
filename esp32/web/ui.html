@@ -234,12 +234,24 @@
   .kpi .v{font-size:1.38rem;font-weight:700;margin-top:4px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;}
 
   /* Combined high-FPS chart */
-  .chart-wrap{
-    position:relative;width:100%;height:clamp(280px,50vh,520px);
-    background:var(--chart-bg);border:1px solid var(--line);border-radius:10px;overflow:hidden;
-    transition:background-color .22s ease,border-color .22s ease;
+  .chart-wrap{position:relative;width:100%;height:clamp(280px,50vh,520px);background:#0a0d12;border:1px solid var(--line);border-radius:6px;overflow:hidden;}
+  #mainChart{width:100%;height:100%;display:block;cursor:crosshair;}
+  #chartTip{
+    position:absolute;top:12px;left:12px;z-index:5;pointer-events:none;display:none;
+    background:rgba(17,21,28,.94);border:1px solid var(--line);border-radius:6px;
+    padding:7px 10px;font-family:monospace;font-size:.78rem;line-height:1.5;
+    box-shadow:0 4px 16px rgba(0,0,0,.45);min-width:152px;white-space:nowrap;
   }
-  #mainChart{width:100%;height:100%;display:block;}
+  #chartTip .tip-t{color:var(--fg);font-weight:700;border-bottom:1px solid var(--line);padding-bottom:3px;margin-bottom:3px;}
+  #chartTip .tip-r{display:flex;justify-content:space-between;gap:12px;}
+
+  /* Connection & RF clean form grid */
+  .cfg-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px 14px;}
+  .cfg-sub{background:var(--card2);border:1px solid var(--line);border-radius:6px;padding:12px;display:flex;flex-direction:column;gap:10px;}
+  .cfg-sub-title{font-size:.82rem;font-weight:600;color:var(--p);padding-bottom:6px;border-bottom:1px solid var(--line);}
+  .field{display:flex;flex-direction:column;gap:4px;}
+  .field label{font-size:.75rem;color:var(--muted);}
+  .field input,.field select{width:100%;}
 
   /* Bars & lamps */
   .bar-bg{height:8px;border-radius:999px;background:var(--line);overflow:hidden;margin-top:6px;}
@@ -371,8 +383,7 @@
       <span class="lbl">逻辑与互锁</span>
     </button>
     <button class="nav-btn" data-page="recipes" onclick="showPage('recipes')">
-      <span class="ico"><svg class="ms-ico" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/><path d="M7.5 15h9"/></svg></span>
-      <span class="lbl">配方管理 (10×15)</span>
+      <span class="ico">🧪</span><span class="lbl">配方管理</span>
     </button>
     <button class="nav-btn" data-page="soe" onclick="showPage('soe')">
       <span class="ico"><svg class="ms-ico" viewBox="0 0 24 24"><path d="M9 4h6v3H9z"/><path d="M6 6H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1h-1"/><path d="M8 12h8M8 16h5"/></svg></span>
@@ -428,6 +439,7 @@
         </div>
         <div class="chart-wrap">
           <canvas id="mainChart"></canvas>
+          <div id="chartTip"></div>
         </div>
         <div class="row" style="margin-top:12px;">
           <button id="btnBrew" class="ok" onclick="sendCmd('B1')">
@@ -512,7 +524,7 @@
     <section id="page-recipes" class="page">
       <div class="card">
         <div class="card-hd">
-          <span>10 套 × 15 步配方库（权威源：ESP32 LittleFS <code>/profiles.json</code>）</span>
+          <span>配方库（权威源：ESP32 LittleFS <code>/profiles.json</code>）</span>
           <span class="badge info" id="profSyncBadge">未同步</span>
         </div>
         <div class="row">
@@ -601,30 +613,61 @@
     <section id="page-system" class="page">
       <div class="card">
         <div class="card-hd"><span>连接与射频配置</span></div>
-        <div class="row">
-          <input id="espHost" value="192.168.6.108" placeholder="ESP32 IP">
-          <input id="nasHost" value="192.168.6.242" placeholder="NAS IP">
-          <select id="txpwr">
-            <option value="8.5">8.5 dBm (推荐)</option>
-            <option value="11">11 dBm</option>
-            <option value="13">13 dBm</option>
-            <option value="15">15 dBm</option>
-            <option value="17">17 dBm</option>
-            <option value="19.5">19.5 dBm</option>
-          </select>
-          <button class="sm primary" onclick="saveHostsAndReconnect()">应用 IP 重连</button>
-          <button class="sm" onclick="applyTxPwr()">切换功率</button>
-          <button class="sm" onclick="refreshStatus(true)">
-            <svg class="ms-ico sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg>
-            <span>刷新状态</span>
-          </button>
-        </div>
-        <div class="row" style="margin-top:8px;">
-          <input id="ssid" placeholder="Wi-Fi SSID (留空不改)">
-          <input id="pass" type="password" placeholder="Wi-Fi 密码">
-          <input id="nasUp" placeholder="NAS 上传 URL (X-Espresso-Type 自动区分)" style="min-width:240px;">
-          <input id="nasVer" placeholder="NAS version.json URL" style="min-width:220px;">
-          <button class="sm warn" onclick="saveEspConfig()">保存 NVS 并重启</button>
+        <div class="grid2">
+          <div class="cfg-sub">
+            <div class="cfg-sub-title">局域网连接与发射功率</div>
+            <div class="cfg-grid">
+              <div class="field">
+                <label for="espHost">ESP32 地址</label>
+                <input id="espHost" value="192.168.6.108" placeholder="192.168.6.108">
+              </div>
+              <div class="field">
+                <label for="nasHost">NAS 地址</label>
+                <input id="nasHost" value="192.168.6.242" placeholder="192.168.6.242">
+              </div>
+              <div class="field">
+                <label for="txpwr">Wi-Fi 发射功率</label>
+                <select id="txpwr">
+                  <option value="8.5">8.5 dBm (推荐)</option>
+                  <option value="11">11 dBm</option>
+                  <option value="13">13 dBm</option>
+                  <option value="15">15 dBm</option>
+                  <option value="17">17 dBm</option>
+                  <option value="19.5">19.5 dBm</option>
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <button class="sm primary" onclick="saveHostsAndReconnect()">应用 IP 重连</button>
+              <button class="sm" onclick="applyTxPwr()">切换功率</button>
+              <button class="sm" onclick="refreshStatus(true)">刷新状态</button>
+            </div>
+          </div>
+
+          <div class="cfg-sub">
+            <div class="cfg-sub-title">ESP32 NVS 参数（保存后重启）</div>
+            <div class="cfg-grid">
+              <div class="field">
+                <label for="ssid">Wi-Fi SSID（留空不改）</label>
+                <input id="ssid" placeholder="家庭 Wi-Fi 名称">
+              </div>
+              <div class="field">
+                <label for="pass">Wi-Fi 密码</label>
+                <input id="pass" type="password" placeholder="留空不改">
+              </div>
+              <div class="field">
+                <label for="nasUp">NAS 上传 URL</label>
+                <input id="nasUp" placeholder="http://192.168.6.242:8091/upload">
+              </div>
+              <div class="field">
+                <label for="nasVer">NAS version.json URL</label>
+                <input id="nasVer" placeholder="http://192.168.6.242:8090/version.json">
+              </div>
+            </div>
+            <div class="row">
+              <button class="sm warn" onclick="saveEspConfig()">保存 NVS 并重启</button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -767,6 +810,7 @@ let lastDomTs = 0, domDirty = true;
 // Offscreen cached layer for grid + dashed recipe curve
 const staticCanvas = document.createElement('canvas');
 let staticDirty = true;
+let hoverX = null;       // CSS px X inside mainChart when hovering
 
 function espHost() { return (document.getElementById('espHost').value.trim() || '192.168.6.108'); }
 function espBase() { return `http://${espHost()}`; }
@@ -1052,6 +1096,7 @@ function rebuildStaticLayer() {
   const p = profiles[activeProfIdx] || profiles[0];
   if (p && p.steps && p.steps.length) {
     let tCursor = 0;
+    let prevFlowY = null;
     ctx.save();
     p.steps.forEach((s, idx) => {
       const dur = Math.max(0, Number(s.durationMs) || 0);
@@ -1067,13 +1112,23 @@ function rebuildStaticLayer() {
       ctx.textAlign = 'left';
       ctx.fillText(s.name || `S${idx}`, x1 + 3 * dpr, padT + 12 * dpr);
 
+      // Flow recipe dashed line (continuous with same-color vertical dashed connector on jumps)
       if (showAxisF) {
-        ctx.strokeStyle = pal.fPlan;
+        ctx.strokeStyle = 'rgba(63,185,80,.82)';
         ctx.lineWidth = 2 * dpr;
         ctx.setLineDash([7 * dpr, 5 * dpr]);
         const y1 = padT + ph - (Math.min(6, Math.max(0, s.startFlow)) / 6) * ph;
         const y2 = padT + ph - (Math.min(6, Math.max(0, s.endFlow)) / 6) * ph;
-        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+        ctx.beginPath();
+        if (idx > 0 && prevFlowY !== null && Math.abs(prevFlowY - y1) > 0.5) {
+          ctx.moveTo(x1, prevFlowY);
+          ctx.lineTo(x1, y1);
+        } else {
+          ctx.moveTo(x1, y1);
+        }
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        prevFlowY = y2;
       }
 
       if (showAxisP && Number(s.exitType) === 1 && Number(s.exitThreshold) > 0) {
@@ -1193,6 +1248,97 @@ function drawMainChart(now) {
       ctx.beginPath(); ctx.arc(cx, cy, 4 * dpr, 0, Math.PI * 2); ctx.fill();
     }
   }
+
+  // Hover crosshair + tooltip showing only currently enabled curves
+  const tipEl = document.getElementById('chartTip');
+  if (hoverX !== null && tipEl) {
+    const hx = hoverX * dpr;
+    if (hx >= padL && hx <= w - padR) {
+      const tMs = ((hx - padL) / pw) * totalMs;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(230,237,243,.45)';
+      ctx.lineWidth = 1 * dpr;
+      ctx.setLineDash([4 * dpr, 3 * dpr]);
+      ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, padT + ph); ctx.stroke();
+      ctx.restore();
+
+      // Find nearest telemetry sample in trace
+      let sample = null;
+      if (trace.length > 0) {
+        let bestDist = Infinity;
+        for (let i = 0; i < trace.length; i++) {
+          const dist = Math.abs(trace[i].t - tMs);
+          if (dist < bestDist) { bestDist = dist; sample = trace[i]; }
+        }
+        if (bestDist > Math.max(800, totalMs * 0.04)) sample = null;
+      }
+
+      const planFlow = getPlannedFlowAt(tMs);
+      const rows = [];
+      if (showAxisP && sample) {
+        rows.push(`<div class="tip-r"><span style="color:var(--p)">水压 P</span><strong>${sample.p.toFixed(2)} B</strong></div>`);
+        const y = padT + ph - (Math.min(10, Math.max(0, sample.p)) / 10) * ph;
+        ctx.fillStyle = '#58a6ff'; ctx.beginPath(); ctx.arc(hx, y, 4 * dpr, 0, Math.PI * 2); ctx.fill();
+      }
+      if (showAxisF) {
+        if (planFlow !== null) {
+          rows.push(`<div class="tip-r"><span style="color:rgba(63,185,80,.85)">配方 F</span><strong>${planFlow.toFixed(2)} ml/s</strong></div>`);
+        }
+        if (sample) {
+          rows.push(`<div class="tip-r"><span style="color:var(--f)">实测 F</span><strong>${sample.f.toFixed(2)} ml/s</strong></div>`);
+          const y = padT + ph - (Math.min(6, Math.max(0, sample.f)) / 6) * ph;
+          ctx.fillStyle = '#3fb950'; ctx.beginPath(); ctx.arc(hx, y, 4 * dpr, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      if (showVa && sample) {
+        rows.push(`<div class="tip-r"><span style="color:var(--va)">Vact</span><strong>${(sample.va ?? sample.v).toFixed(2)} V</strong></div>`);
+        const y = padT + ph - (Math.min(3, Math.max(0, sample.va ?? sample.v)) / 3) * ph;
+        ctx.fillStyle = '#d2a8ff'; ctx.beginPath(); ctx.arc(hx, y, 3.5 * dpr, 0, Math.PI * 2); ctx.fill();
+      }
+      if (showVc && sample) {
+        rows.push(`<div class="tip-r"><span style="color:var(--vc)">Vcmd</span><strong>${sample.v.toFixed(2)} V</strong></div>`);
+        const y = padT + ph - (Math.min(6.5, Math.max(0, sample.v)) / 6.5) * ph;
+        ctx.fillStyle = '#f0883e'; ctx.beginPath(); ctx.arc(hx, y, 3.5 * dpr, 0, Math.PI * 2); ctx.fill();
+      }
+      if (showRpm && sample) {
+        rows.push(`<div class="tip-r"><span style="color:var(--rpm)">RPM</span><strong>${Math.round(sample.rpm)}</strong></div>`);
+        const y = padT + ph - (Math.min(2500, Math.max(0, sample.rpm)) / 2500) * ph;
+        ctx.fillStyle = '#39c5cf'; ctx.beginPath(); ctx.arc(hx, y, 3.5 * dpr, 0, Math.PI * 2); ctx.fill();
+      }
+
+      if (rows.length > 0) {
+        tipEl.innerHTML = `<div class="tip-t">t = ${(tMs / 1000).toFixed(2)} s${sample ? ' · S' + sample.s : ''}</div>${rows.join('')}`;
+        tipEl.style.display = 'block';
+        const wrapW = c.clientWidth || 600;
+        const tipW = tipEl.offsetWidth || 160;
+        let leftPx = hoverX + 14;
+        if (leftPx + tipW > wrapW - 8) leftPx = Math.max(8, hoverX - tipW - 14);
+        tipEl.style.left = `${leftPx}px`;
+      } else {
+        tipEl.style.display = 'none';
+      }
+    } else {
+      tipEl.style.display = 'none';
+    }
+  } else if (tipEl) {
+    tipEl.style.display = 'none';
+  }
+}
+
+function getPlannedFlowAt(tMs) {
+  const p = profiles[activeProfIdx] || profiles[0];
+  if (!p || !p.steps || !p.steps.length) return null;
+  let cur = 0;
+  for (let i = 0; i < p.steps.length; i++) {
+    const s = p.steps[i];
+    const dur = Math.max(0, Number(s.durationMs) || 0);
+    if (tMs <= cur + dur || i === p.steps.length - 1) {
+      const k = dur > 0 ? Math.max(0, Math.min(1, (tMs - cur) / dur)) : 1;
+      return Number(s.startFlow) + (Number(s.endFlow) - Number(s.startFlow)) * k;
+    }
+    cur += dur;
+  }
+  return null;
 }
 
 function renderLoop(now) {
@@ -1547,7 +1693,7 @@ function updateStepField(idx, field, val) {
 function updateProfSummary() {
   const steps = profiles[editorProfIdx].steps;
   const total = steps.reduce((a, s) => a + (Number(s.durationMs) || 0), 0) / 1000;
-  document.getElementById('profSummary').textContent = `当前预设 ${profiles.length}/10 套 · 本套 ${steps.length}/15 步 · 总时长 ${total.toFixed(1)} s`;
+  document.getElementById('profSummary').textContent = `第 ${editorProfIdx + 1} 套 · 共 ${steps.length} 步 · 总时长 ${total.toFixed(1)} s`;
 }
 
 function renderStepTable() {
@@ -1651,6 +1797,12 @@ function saveHostsAndReconnect() {
   refreshCustomSelects();
   updateFullscreenBtn();
   window.addEventListener('resize', resizeChart);
+  const mc = document.getElementById('mainChart');
+  mc.addEventListener('pointermove', (e) => {
+    const r = mc.getBoundingClientRect();
+    hoverX = e.clientX - r.left;
+  });
+  mc.addEventListener('pointerleave', () => { hoverX = null; });
   resizeChart();
   connectWS();
   refreshStatus(false);
