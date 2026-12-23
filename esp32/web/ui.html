@@ -539,6 +539,7 @@
             <button id="btnShowVa" class="sm toggle on-va" onclick="toggleAux('va')">Vact</button>
             <button id="btnShowVc" class="sm toggle" onclick="toggleAux('vc')">Vcmd</button>
             <button id="btnShowRpm" class="sm toggle" onclick="toggleAux('rpm')">RPM</button>
+            <button id="btnShowEf" class="sm toggle" onclick="toggleAux('ef')">估算流速</button>
             <button id="btnShowArb" class="sm toggle on" onclick="toggleAux('arb')">仲裁</button>
             <button id="btnSmooth" class="sm toggle on" onclick="toggleSmooth()">平滑插值: 开</button>
             <button id="btnAutoSurvey" class="sm toggle on" onclick="toggleAutoSurvey()">萃后问卷: 开</button>
@@ -1006,6 +1007,11 @@ const DEFAULT_PROFILES = [
     {name:'SLAYER_PI', startFlow:1.1, endFlow:2.0, durationMs:16000, exitType:1, exitThreshold:5.5},
     {name:'BREW', startFlow:2.8, endFlow:2.5, durationMs:12000, exitType:0, exitThreshold:0.0},
     {name:'FINISH', startFlow:2.5, endFlow:1.5, durationMs:3000, exitType:0, exitThreshold:0.0}
+  ]},
+  {name:'05: PRESS LEVER 9>6B', steps:[
+    {name:'PREFILL', startFlow:3.0, endFlow:2.5, durationMs:5000, exitType:1, exitThreshold:2.5, mode:0, startPress:8.8, endPress:8.8},
+    {name:'RAMP_9B', startFlow:4.0, endFlow:3.5, durationMs:6000, exitType:0, exitThreshold:0.0, mode:1, startPress:3.0, endPress:8.8},
+    {name:'LEVER', startFlow:3.5, endFlow:2.5, durationMs:22000, exitType:0, exitThreshold:0.0, mode:1, startPress:8.8, endPress:5.8}
   ]}
 ];
 
@@ -1064,6 +1070,7 @@ let showAxisF = true;
 let showVa = true;
 let showVc = false;
 let showRpm = false;
+let showEf = false;
 let showArb = true;
 let smoothEnabled = true;
 
@@ -1273,6 +1280,7 @@ function toggleAux(which) {
   if (which === 'va') { showVa = !showVa; document.getElementById('btnShowVa').classList.toggle('on-va', showVa); }
   if (which === 'vc') { showVc = !showVc; document.getElementById('btnShowVc').classList.toggle('on-vc', showVc); }
   if (which === 'rpm') { showRpm = !showRpm; document.getElementById('btnShowRpm').classList.toggle('on-rpm', showRpm); }
+  if (which === 'ef')  { showEf = !showEf; document.getElementById('btnShowEf').classList.toggle('on-f', showEf); }
   if (which === 'arb') { showArb = !showArb; document.getElementById('btnShowArb').classList.toggle('on', showArb); }
 }
 
@@ -1383,6 +1391,7 @@ function rebuildStaticLayer() {
   if (p && p.steps && p.steps.length) {
     let tCursor = 0;
     let prevFlowY = null;
+    let prevPressY = null;
     ctx.save();
     p.steps.forEach((s, idx) => {
       const dur = Math.max(0, Number(s.durationMs) || 0);
@@ -1396,7 +1405,8 @@ function rebuildStaticLayer() {
       }
       ctx.fillStyle = pal.label;
       ctx.textAlign = 'left';
-      ctx.fillText(s.name || `S${idx}`, x1 + 3 * dpr, padT + 12 * dpr);
+      const isPressMode = Number(s.mode) === 1;
+      ctx.fillText((s.name || `S${idx}`) + (isPressMode ? ' [P]' : ''), x1 + 3 * dpr, padT + 12 * dpr);
 
       // Flow recipe dashed line (continuous with same-color vertical dashed connector on jumps)
       if (showAxisF) {
@@ -1415,6 +1425,29 @@ function rebuildStaticLayer() {
         ctx.lineTo(x2, y2);
         ctx.stroke();
         prevFlowY = y2;
+      }
+
+      // Target pressure dashed line for PRESS steps (continuous vertical connector on jumps)
+      if (showAxisP) {
+        const sp = isPressMode ? Math.min(8.8, Math.max(0.5, Number(s.startPress ?? 8.8))) : 8.8;
+        const ep = isPressMode ? Math.min(8.8, Math.max(0.5, Number(s.endPress ?? 8.8))) : 8.8;
+        const yp1 = padT + ph - (sp / 10) * ph;
+        const yp2 = padT + ph - (ep / 10) * ph;
+        if (isPressMode) {
+          ctx.strokeStyle = 'rgba(88,166,255,.88)';
+          ctx.lineWidth = 2 * dpr;
+          ctx.setLineDash([7 * dpr, 5 * dpr]);
+          ctx.beginPath();
+          if (idx > 0 && prevPressY !== null && Math.abs(prevPressY - yp1) > 0.5) {
+            ctx.moveTo(x1, prevPressY);
+            ctx.lineTo(x1, yp1);
+          } else {
+            ctx.moveTo(x1, yp1);
+          }
+          ctx.lineTo(x2, yp2);
+          ctx.stroke();
+        }
+        prevPressY = yp2;
       }
 
       if (showAxisP && Number(s.exitType) === 1 && Number(s.exitThreshold) > 0) {
@@ -1580,6 +1613,7 @@ function drawMainChart(now) {
   if (showVa)    plotSeries(d => d.va, 3.0, pal.va, 1.8, false);
   if (showVc)    plotSeries(d => d.v, 6.5, pal.vc, 1.4, true);
   if (showRpm)   plotSeries(d => d.rpm, 2500, pal.rpm, 1.3, false);
+  if (showEf)    plotSeries(d => d.ef ?? 0, 6, 'rgba(63,185,80,.72)', 1.5, true);
 
   if (cur && (cur.t > 0 || replayState.active)) {
     const cx = padL + Math.min(1, Math.max(0, cur.t / totalMs)) * pw;
@@ -1625,6 +1659,9 @@ function drawMainChart(now) {
       const rows = [];
       if (showAxisP && sample) {
         rows.push(`<div class="tip-r"><span style="color:var(--p)">水压 P</span><strong>${sample.p.toFixed(2)} B</strong></div>`);
+        if (typeof sample.tp === 'number' && sample.tp < 8.79) {
+          rows.push(`<div class="tip-r"><span style="color:rgba(88,166,255,.8)">目标 P</span><strong>${sample.tp.toFixed(2)} B</strong></div>`);
+        }
         const y = padT + ph - (Math.min(10, Math.max(0, sample.p)) / 10) * ph;
         ctx.fillStyle = '#58a6ff'; ctx.beginPath(); ctx.arc(hx, y, 4 * dpr, 0, Math.PI * 2); ctx.fill();
       }
@@ -1637,6 +1674,11 @@ function drawMainChart(now) {
           const y = padT + ph - (Math.min(6, Math.max(0, sample.f)) / 6) * ph;
           ctx.fillStyle = '#3fb950'; ctx.beginPath(); ctx.arc(hx, y, 4 * dpr, 0, Math.PI * 2); ctx.fill();
         }
+      }
+      if (showEf && sample) {
+        rows.push(`<div class="tip-r"><span style="color:rgba(63,185,80,.85)">估算 F</span><strong>${(sample.ef ?? 0).toFixed(2)} ml/s</strong></div>`);
+        const y = padT + ph - (Math.min(6, Math.max(0, sample.ef ?? 0)) / 6) * ph;
+        ctx.fillStyle = '#3fb950'; ctx.beginPath(); ctx.arc(hx, y, 3.5 * dpr, 0, Math.PI * 2); ctx.fill();
       }
       if (showVa && sample) {
         rows.push(`<div class="tip-r"><span style="color:var(--va)">Vact</span><strong>${(sample.va ?? sample.v).toFixed(2)} V</strong></div>`);
@@ -1873,6 +1915,8 @@ function connectWS() {
       }
       if (typeof d.p === 'undefined') return;
       if (typeof d.va === 'undefined') d.va = Math.min(2.15, Math.max(0, d.v));
+      if (typeof d.tp === 'undefined') d.tp = 8.8;
+      if (typeof d.ef === 'undefined') d.ef = 0.0;
 
       wsFrames++;
       if (prevBrew === 0 && d.b === 1) {
@@ -2068,7 +2112,7 @@ function addProfile() {
 function addStep() {
   const steps = profiles[editorProfIdx].steps;
   if (steps.length >= 15) { log('单套配方最多支持 15 步'); return; }
-  steps.push({name:`S${steps.length + 1}`, startFlow:2.0, endFlow:2.0, durationMs:5000, exitType:0, exitThreshold:0.0});
+  steps.push({name:`S${steps.length + 1}`, startFlow:2.0, endFlow:2.0, durationMs:5000, exitType:0, exitThreshold:0.0, mode:0, startPress:8.8, endPress:8.8});
   renderStepTable();
   staticDirty = true;
 }
@@ -2086,7 +2130,14 @@ function updateStepField(idx, field, val) {
   if (field === 'name') s.name = String(val).slice(0, 9);
   else if (field === 'durationSec') s.durationMs = Math.max(0, Math.round(Number(val) * 1000));
   else if (field === 'exitType') s.exitType = Number(val);
-  else s[field] = Number(val);
+  else if (field === 'mode') {
+    s.mode = Number(val);
+    if (typeof s.startPress === 'undefined') s.startPress = 8.8;
+    if (typeof s.endPress === 'undefined') s.endPress = 8.8;
+    renderStepTable();
+    staticDirty = true;
+    return;
+  } else s[field] = Number(val);
   updateProfSummary();
   staticDirty = true;
 }
@@ -2097,22 +2148,51 @@ function updateProfSummary() {
   document.getElementById('profSummary').textContent = `第 ${editorProfIdx + 1} 套 · 共 ${steps.length} 步 · 总时长 ${total.toFixed(1)} s`;
 }
 
+function normalizeProfiles(arr) {
+  return arr.slice(0, 10).map(p => ({
+    name: p.name || 'PROFILE',
+    steps: (p.steps || []).slice(0, 15).map(s => ({
+      name: s.name || 'STEP',
+      startFlow: Number(s.startFlow ?? 2.0),
+      endFlow: Number(s.endFlow ?? 2.0),
+      durationMs: Number(s.durationMs ?? 5000),
+      exitType: Number(s.exitType ?? 0),
+      exitThreshold: Number(s.exitThreshold ?? 0.0),
+      mode: Number(s.mode ?? 0),
+      startPress: Number(s.startPress ?? 8.8),
+      endPress: Number(s.endPress ?? 8.8)
+    }))
+  }));
+}
+
 function renderStepTable() {
   const steps = profiles[editorProfIdx].steps;
-  document.getElementById('stepBody').innerHTML = steps.map((s, i) => `
+  document.getElementById('stepBody').innerHTML = steps.map((s, i) => {
+    const isPress = Number(s.mode) === 1;
+    const sp = Number(s.startPress ?? 8.8);
+    const ep = Number(s.endPress ?? 8.8);
+    return `
     <tr>
       <td class="tabular">${i}</td>
       <td><input value="${s.name}" oninput="updateStepField(${i},'name',this.value)"></td>
-      <td><input type="number" step="0.1" min="0" max="6" value="${s.startFlow}" oninput="updateStepField(${i},'startFlow',this.value)"></td>
-      <td><input type="number" step="0.1" min="0" max="6" value="${s.endFlow}" oninput="updateStepField(${i},'endFlow',this.value)"></td>
+      <td><select onchange="updateStepField(${i},'mode',this.value)">
+        <option value="0" ${!isPress?'selected':''}>控流</option>
+        <option value="1" ${isPress?'selected':''}>控压</option>
+      </select></td>
+      <td><input type="number" step="0.1" min="0" max="6" value="${s.startFlow}" title="${isPress?'最大流速上限 (ml/s)':'起始目标流速 (ml/s)'}" oninput="updateStepField(${i},'startFlow',this.value)"></td>
+      <td><input type="number" step="0.1" min="0" max="6" value="${s.endFlow}" title="${isPress?'最大流速上限 (ml/s)':'结束目标流速 (ml/s)'}" oninput="updateStepField(${i},'endFlow',this.value)"></td>
+      <td><input type="number" step="0.1" min="0.5" max="8.8" value="${sp.toFixed(1)}" ${isPress?'':'disabled style="opacity:.45"'} oninput="updateStepField(${i},'startPress',this.value)"></td>
+      <td><input type="number" step="0.1" min="0.5" max="8.8" value="${ep.toFixed(1)}" ${isPress?'':'disabled style="opacity:.45"'} oninput="updateStepField(${i},'endPress',this.value)"></td>
       <td><input type="number" step="0.5" min="0" max="120" value="${(s.durationMs/1000).toFixed(1)}" oninput="updateStepField(${i},'durationSec',this.value)"></td>
       <td><select onchange="updateStepField(${i},'exitType',this.value)">
-        <option value="0" ${s.exitType===0?'selected':''}>时间结束</option>
-        <option value="1" ${s.exitType===1?'selected':''}>压力 &gt;</option>
+        <option value="0" ${Number(s.exitType)===0?'selected':''}>时间结束</option>
+        <option value="1" ${Number(s.exitType)===1?'selected':''}>压力 &gt;</option>
+        <option value="2" ${Number(s.exitType)===2?'selected':''}>流速 &gt;</option>
       </select></td>
       <td><input type="number" step="0.1" min="0" max="10" value="${s.exitThreshold}" oninput="updateStepField(${i},'exitThreshold',this.value)"></td>
       <td><button class="sm danger icon-btn" onclick="delStep(${i})" title="删除步骤" aria-label="删除步骤"><svg class="ms-ico sm" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button></td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
   updateProfSummary();
   refreshCustomSelects();
 }
@@ -2120,7 +2200,7 @@ function renderStepTable() {
 function loadProfilesFromEsp(verbose) {
   fetch(espBase() + '/api/profiles').then(r => r.json()).then(arr => {
     if (Array.isArray(arr) && arr.length > 0) {
-      profiles = arr.slice(0, 10);
+      profiles = normalizeProfiles(arr);
       editorProfIdx = Math.min(editorProfIdx, profiles.length - 1);
       activeProfIdx = Math.min(activeProfIdx, profiles.length - 1);
       renderProfileSelectors();

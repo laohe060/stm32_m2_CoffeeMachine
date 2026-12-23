@@ -100,6 +100,8 @@ void broadcastTelemetry(const TelemetryFrame& tf) {
     doc["s"]    = tf.step;
     doc["e"]    = tf.trip;
     doc["m"]    = tf.arbMode;
+    doc["tp"]   = serialized(String(tf.targetPress, 2));
+    doc["ef"]   = serialized(String(tf.estFlow, 2));
     doc["sim"]  = g_simEnabled ? 1 : 0;
 
     String out;
@@ -295,7 +297,7 @@ void handleShotRecording(const TelemetryFrame& tf) {
         g_shotLowFlowHighPFrames = 0;
         g_shotLastTrip = 0;
         if (g_shotFile) {
-            g_shotFile.println("t,p,f,rpm,trpm,v,va,b,s,e,m");
+            g_shotFile.println("t,p,f,rpm,trpm,v,va,b,s,e,m,tp,ef");
             g_shotRecording = true;
             Serial.println("[SHOT] Recording started");
         }
@@ -313,10 +315,11 @@ void handleShotRecording(const TelemetryFrame& tf) {
         }
         if (tf.trip != 0) g_shotLastTrip = tf.trip;
 
-        g_shotFile.printf("%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%.2f,%d,%d,%d,%d\n",
+        g_shotFile.printf("%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%.2f,%d,%d,%d,%d,%.2f,%.2f\n",
                           static_cast<unsigned long>(tf.brewMs),
                           tf.press, tf.targetFlow, tf.rpm, tf.targetRpm,
-                          tf.volt, tf.voltAct, tf.isBrewing, tf.step, tf.trip, tf.arbMode);
+                          tf.volt, tf.voltAct, tf.isBrewing, tf.step, tf.trip, tf.arbMode,
+                          tf.targetPress, tf.estFlow);
     }
 
     if (g_prevBrewing == 1 && tf.isBrewing == 0 && g_shotRecording) {
@@ -430,9 +433,9 @@ bool parseTelemetryLine(const String& rawLine, TelemetryFrame& out) {
     String body;
     if (!verifyAndStripXor(rawLine, body)) return false;
 
-    // D,<brew_ms>,<press>,<target_flow>,<rpm>,<target_rpm>,<volt>,<is_brewing>,<step>,<trip>[,<volt_act>]
-    String f[12];
-    int count = splitFields(body, f, 12);
+    // D,<brew_ms>,<press>,<target_flow>,<rpm>,<target_rpm>,<volt>,<is_brewing>,<step>,<trip>[,<volt_act>,<arb_mode>,<target_press>,<est_flow>]
+    String f[15];
+    int count = splitFields(body, f, 15);
     if (count < 10) return false;
 
     out.brewMs     = strtoul(f[1].c_str(), nullptr, 10);
@@ -454,6 +457,8 @@ bool parseTelemetryLine(const String& rawLine, TelemetryFrame& out) {
     } else {
         out.arbMode = (out.press >= 8.70f) ? 1 : 0;
     }
+    out.targetPress = (count >= 13) ? f[12].toFloat() : 8.8f;
+    out.estFlow     = (count >= 14) ? f[13].toFloat() : 0.0f;
     out.lastRxMs   = millis();
     return true;
 }
@@ -544,6 +549,10 @@ void ensureDefaultProfiles() {
         "{\"name\":\"SLAYER_PI\",\"startFlow\":1.1,\"endFlow\":2.0,\"durationMs\":16000,\"exitType\":1,\"exitThreshold\":5.5},"
         "{\"name\":\"BREW\",\"startFlow\":2.8,\"endFlow\":2.5,\"durationMs\":12000,\"exitType\":0,\"exitThreshold\":0.0},"
         "{\"name\":\"FINISH\",\"startFlow\":2.5,\"endFlow\":1.5,\"durationMs\":3000,\"exitType\":0,\"exitThreshold\":0.0}"
+        "]},{\"name\":\"05: PRESS LEVER 9>6B\",\"steps\":["
+        "{\"name\":\"PREFILL\",\"startFlow\":3.0,\"endFlow\":2.5,\"durationMs\":5000,\"exitType\":1,\"exitThreshold\":2.5,\"mode\":0,\"startPress\":8.8,\"endPress\":8.8},"
+        "{\"name\":\"RAMP_9B\",\"startFlow\":4.0,\"endFlow\":3.5,\"durationMs\":6000,\"exitType\":0,\"exitThreshold\":0.0,\"mode\":1,\"startPress\":3.0,\"endPress\":8.8},"
+        "{\"name\":\"LEVER\",\"startFlow\":3.5,\"endFlow\":2.5,\"durationMs\":22000,\"exitType\":0,\"exitThreshold\":0.0,\"mode\":1,\"startPress\":8.8,\"endPress\":5.8}"
         "]}]");
     f.close();
     Serial.println("[PROF] Created default /profiles.json in LittleFS");
@@ -613,7 +622,7 @@ bool syncProfilesToStm32(String& msgOut) {
     int profCount = 0;
     int stepTotal = 0;
     int ackFail = 0;
-    char cmdBuf[96];
+    char cmdBuf[128];
     char ackBuf[24];
     for (int p = 0; p < MAX_PROFILES; ++p) {
         if (p < static_cast<int>(arr.size())) {
@@ -631,8 +640,12 @@ bool syncProfilesToStm32(String& msgOut) {
                 uint32_t dur = sobj["durationMs"] | 5000u;
                 int et = sobj["exitType"] | 0;
                 float ethr = sobj["exitThreshold"] | 0.0f;
-                snprintf(cmdBuf, sizeof(cmdBuf), "R,%d,%d,%.1f,%.1f,%lu,%d,%.1f,%s",
-                         p, s, sf, ef, static_cast<unsigned long>(dur), et, ethr, sname.c_str());
+                int mode = sobj["mode"] | 0;
+                float sp = sobj["startPress"] | 8.8f;
+                float ep = sobj["endPress"] | 8.8f;
+                snprintf(cmdBuf, sizeof(cmdBuf), "R,%d,%d,%.1f,%.1f,%lu,%d,%.1f,%s,%d,%.1f,%.1f",
+                         p, s, sf, ef, static_cast<unsigned long>(dur), et, ethr, sname.c_str(),
+                         mode, sp, ep);
                 snprintf(ackBuf, sizeof(ackBuf), "OK:R,%d,%d", p, s);
                 if (!sendStm32CmdWaitAck(cmdBuf, ackBuf)) ackFail++;
                 stepTotal++;

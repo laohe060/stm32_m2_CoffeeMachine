@@ -109,8 +109,13 @@
 #define MAX_RECIPE_STEPS   15
 #define SOE_BUF_SIZE       16
 
+/* --- 步骤控制模式与压力斜坡限速 --- */
+#define STEP_MODE_FLOW       0
+#define STEP_MODE_PRESS      1
+#define PRESS_SLEW_RATE_20MS 0.10f  /* 目标压力爬升率: 5.0 Bar/s */
+
 /* ================= 2. 数据结构 ================= */
-typedef enum { EXIT_TIME_ONLY = 0, EXIT_PRESS_GREATER } ExitType_t;
+typedef enum { EXIT_TIME_ONLY = 0, EXIT_PRESS_GREATER, EXIT_FLOW_GREATER } ExitType_t;
 typedef enum { TRIP_NONE = 0, TRIP_HEAT_BUCKET, TRIP_OVER_PRESS, TRIP_HP_TIMEOUT, TRIP_HICCUP } TripReason_t;
 typedef enum { UI_STATE_STANDBY = 0, UI_STATE_BREWING, UI_STATE_FLUSH, UI_STATE_FAULT_LATCHED } UiState_t;
 
@@ -154,7 +159,8 @@ typedef struct {
 
 typedef struct {
     float startFlow; float endFlow; u32 durationMs;      
-    ExitType_t exitType; float exitThreshold; char name[10];        
+    ExitType_t exitType; float exitThreshold; char name[10];
+    u8 mode; float startPress; float endPress;
 } Step_t;
 
 typedef struct { float Pressure; float TargetRPM; } CalibrationPoint_t;
@@ -206,6 +212,7 @@ volatile u8  g_ProtectHP   = PROTECT_DEFAULT_HP;
 
 /* 控制核心变量 */
 volatile float g_CurrentPress = 0.0f, g_TargetFlow = 0.0f;
+volatile float g_TargetPress = OPV_TARGET_BAR, g_EstFlow = 0.0f;
 volatile float g_CurrentRPM = 0.0f, g_OutputVolt = 0.0f;  
 volatile float g_FlowModelRPM_Ramped = 0.0f; 
 volatile float g_PressureLimitRPM = 0.0f, g_FinalTargetRPM = 0.0f;      
@@ -235,6 +242,8 @@ typedef struct {
     u8    step;
     u8    trip;
     u8    arbMode;
+    float targetPress;
+    float estFlow;
 } TelemetrySnap_t;
 
 volatile u16 g_Capture_Val = 0; 
@@ -276,6 +285,7 @@ void Draw_UI_Static(void);
 void Update_LCD_Status(void);   
 
 float Lookup_RPM_From_Table(const CalibrationPoint_t *table, int count, float pressure);
+float Estimate_Flow_From_RPM_Press(float rpm, float press);
 void Soft_Protection_Check(void);
 void Execute_Control_Core_20ms(void); 
 
@@ -412,7 +422,7 @@ int main(void)
             g_TelemetryPending = 0;
             __enable_irq();
 
-            sprintf(tx_buf, "D,%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%d,%d,%d,%.2f,%d",
+            sprintf(tx_buf, "D,%lu,%.2f,%.2f,%.0f,%.0f,%.2f,%d,%d,%d,%.2f,%d,%.2f,%.2f",
                     (unsigned long)snap.brewMs,
                     snap.press,
                     snap.targetFlow,
@@ -423,7 +433,9 @@ int main(void)
                     (int)snap.step,
                     (int)snap.trip,
                     snap.vAct,
-                    (int)snap.arbMode);
+                    (int)snap.arbMode,
+                    snap.targetPress,
+                    snap.estFlow);
             Print_With_Xor(tx_buf);
         }
 
@@ -497,7 +509,11 @@ void Execute_Control_Core_20ms(void) {
             }
         } else if(g_IsFlushing) {
             g_TargetFlow = FLUSH_TARGET_FLOW;
+            g_TargetPress = OPV_TARGET_BAR;
         }
+
+        /* 3.1.5 反算估算真实流速（供 EXIT_FLOW_GREATER 与遥测使用） */
+        g_EstFlow = Estimate_Flow_From_RPM_Press(g_CurrentRPM, g_CurrentPress);
 
         /* 3.2 流量前馈查表 */
         rpm_2_0 = Lookup_RPM_From_Table(TABLE_2_0, CNT_2_0, g_CurrentPress);
@@ -514,8 +530,8 @@ void Execute_Control_Core_20ms(void) {
         if(g_FlowModelRPM_Ramped > MAX_SAFE_RPM) g_FlowModelRPM_Ramped = MAX_SAFE_RPM;
         if(g_FlowModelRPM_Ramped < 0.0f)         g_FlowModelRPM_Ramped = 0.0f;
 
-        /* 3.4 压力限幅 PI 计算 */
-        p_error = OPV_TARGET_BAR - g_CurrentPress;
+        /* 3.4 压力限幅 / 控压 PI 计算（FLOW 模式下 g_TargetPress == OPV_TARGET_BAR） */
+        p_error = g_TargetPress - g_CurrentPress;
         press_limit_output = (p_error * P_PID_KP) + g_PressIntegral;
         if(press_limit_output > MAX_SAFE_RPM) press_limit_output = MAX_SAFE_RPM;
         if(press_limit_output < 0.0f)         press_limit_output = 0.0f;
@@ -662,8 +678,10 @@ void TIM4_IRQHandler(void) {
                 g_TelemetrySnap.vAct       = Clamp_DAC_Volt(g_VoltActual);
                 g_TelemetrySnap.isBrewing  = g_IsBrewing;
                 g_TelemetrySnap.step       = g_CurrentStep;
-                g_TelemetrySnap.trip       = (u8)g_TripReason;
-                g_TelemetrySnap.arbMode    = g_ArbMode;
+                g_TelemetrySnap.trip        = (u8)g_TripReason;
+                g_TelemetrySnap.arbMode     = g_ArbMode;
+                g_TelemetrySnap.targetPress = g_TargetPress;
+                g_TelemetrySnap.estFlow     = g_EstFlow;
                 g_TelemetryPending = 1;
             }
         }
@@ -687,6 +705,8 @@ void Init_Control_State(void) {
     g_ForceTachTicks = 0;
     g_TachProtActive = 0;
     g_VoltActual = 0.0f;
+    g_TargetPress = OPV_TARGET_BAR;
+    g_EstFlow = 0.0f;
     g_FlowModelRPM_Ramped = PUMP_MIN_RPM; 
     g_SpeedIntegral = 0.0f; 
     g_PressIntegral = 0.0f; 
@@ -863,10 +883,21 @@ void Stop_Pump_To_Standby(SoeCode_t reason) {
 }
 
 void Init_Recipe_Database(void) {
-    int i;
+    int i, j;
     for(i = 0; i < MAX_PROFILES; i++) {
         g_DatabaseTotalSteps[i] = 0;
         g_DatabaseProfileNames[i][0] = '\0';
+        for(j = 0; j < MAX_RECIPE_STEPS; j++) {
+            g_RecipeDatabase[i][j].startFlow = 0.0f;
+            g_RecipeDatabase[i][j].endFlow = 0.0f;
+            g_RecipeDatabase[i][j].durationMs = 0;
+            g_RecipeDatabase[i][j].exitType = EXIT_TIME_ONLY;
+            g_RecipeDatabase[i][j].exitThreshold = 0.0f;
+            g_RecipeDatabase[i][j].name[0] = '\0';
+            g_RecipeDatabase[i][j].mode = STEP_MODE_FLOW;
+            g_RecipeDatabase[i][j].startPress = OPV_TARGET_BAR;
+            g_RecipeDatabase[i][j].endPress = OPV_TARGET_BAR;
+        }
     }
 
     /* 预设 01: Slayer */
@@ -910,6 +941,21 @@ void Init_Recipe_Database(void) {
     g_RecipeDatabase[3][2].exitType = EXIT_TIME_ONLY; strcpy(g_RecipeDatabase[3][2].name, "BREW");
     g_RecipeDatabase[3][3].startFlow = 2.5f; g_RecipeDatabase[3][3].endFlow = 1.5f; g_RecipeDatabase[3][3].durationMs = 3000;
     g_RecipeDatabase[3][3].exitType = EXIT_TIME_ONLY; strcpy(g_RecipeDatabase[3][3].name, "FINISH");
+
+    /* 预设 05: Pressure Lever (控压限流示例：9->6 Bar 拉杆衰减) */
+    g_DatabaseTotalSteps[4] = 3;
+    strcpy(g_DatabaseProfileNames[4], "05: PRESS LEVER 9>6B");
+    g_RecipeDatabase[4][0].startFlow = 3.0f; g_RecipeDatabase[4][0].endFlow = 2.5f; g_RecipeDatabase[4][0].durationMs = 5000;
+    g_RecipeDatabase[4][0].exitType = EXIT_PRESS_GREATER; g_RecipeDatabase[4][0].exitThreshold = 2.5f; strcpy(g_RecipeDatabase[4][0].name, "PREFILL");
+    g_RecipeDatabase[4][0].mode = STEP_MODE_FLOW; g_RecipeDatabase[4][0].startPress = OPV_TARGET_BAR; g_RecipeDatabase[4][0].endPress = OPV_TARGET_BAR;
+
+    g_RecipeDatabase[4][1].startFlow = 4.0f; g_RecipeDatabase[4][1].endFlow = 3.5f; g_RecipeDatabase[4][1].durationMs = 6000;
+    g_RecipeDatabase[4][1].exitType = EXIT_TIME_ONLY; strcpy(g_RecipeDatabase[4][1].name, "RAMP_9B");
+    g_RecipeDatabase[4][1].mode = STEP_MODE_PRESS; g_RecipeDatabase[4][1].startPress = 3.0f; g_RecipeDatabase[4][1].endPress = OPV_TARGET_BAR;
+
+    g_RecipeDatabase[4][2].startFlow = 3.5f; g_RecipeDatabase[4][2].endFlow = 2.5f; g_RecipeDatabase[4][2].durationMs = 22000;
+    g_RecipeDatabase[4][2].exitType = EXIT_TIME_ONLY; strcpy(g_RecipeDatabase[4][2].name, "LEVER");
+    g_RecipeDatabase[4][2].mode = STEP_MODE_PRESS; g_RecipeDatabase[4][2].startPress = OPV_TARGET_BAR; g_RecipeDatabase[4][2].endPress = 5.8f;
 }
 
 void Load_Profile_From_Database(u8 index) {
@@ -936,9 +982,13 @@ u8 Find_Next_Valid_Profile(u8 current) {
 void Sequencer_Update(void) {
     Step_t *s = &g_Recipe[g_CurrentStep]; 
     float progress;
+    float raw_flow;
+    float raw_press;
+    float p_diff;
 
     if(s->durationMs == 0 || g_StepTimer >= s->durationMs || 
-      (s->exitType == EXIT_PRESS_GREATER && g_CurrentPress >= s->exitThreshold)) {
+      (s->exitType == EXIT_PRESS_GREATER && g_CurrentPress >= s->exitThreshold) ||
+      (s->exitType == EXIT_FLOW_GREATER && !g_TachProtActive && g_CurrentRPM >= 500.0f && g_EstFlow >= s->exitThreshold)) {
         g_CurrentStep++; 
         g_StepTimer = 0;
         if(g_CurrentStep >= g_TotalSteps) { 
@@ -950,7 +1000,23 @@ void Sequencer_Update(void) {
 
     progress = (s->durationMs == 0) ? 1.0f : ((float)g_StepTimer / (float)s->durationMs);
     if(progress > 1.0f) progress = 1.0f;
-    g_TargetFlow = s->startFlow + (s->endFlow - s->startFlow) * progress;
+
+    raw_flow = s->startFlow + (s->endFlow - s->startFlow) * progress;
+    if(s->mode == STEP_MODE_PRESS) {
+        if(raw_flow <= 0.0f) raw_flow = 5.0f; /* 限流上限若未填则回退安全值 5.0 ml/s */
+        raw_press = s->startPress + (s->endPress - s->startPress) * progress;
+        if(raw_press < 0.5f) raw_press = 0.5f;
+        if(raw_press > OPV_TARGET_BAR) raw_press = OPV_TARGET_BAR;
+    } else {
+        raw_press = OPV_TARGET_BAR;
+    }
+    g_TargetFlow = raw_flow;
+
+    /* 压力目标斜率限速 (±0.10 Bar / 20ms = 5 Bar/s)，防跳步超调 */
+    p_diff = raw_press - g_TargetPress;
+    if(p_diff > PRESS_SLEW_RATE_20MS)       g_TargetPress += PRESS_SLEW_RATE_20MS;
+    else if(p_diff < -PRESS_SLEW_RATE_20MS) g_TargetPress -= PRESS_SLEW_RATE_20MS;
+    else                                    g_TargetPress = raw_press;
 }
 
 /* ★ V46 继承：热桶计分源 = DAC 实际输出（≤2.15V），消除假过热 ★ */
@@ -1004,7 +1070,7 @@ static int Split_Comma(char *line, char *fields[], int max_fields) {
    N0..N9    : 待机态切换预设
    C         : 清除故障锁存（要求 P < 0.5 Bar）
    Q         : 查询 SOE 环缓冲与最近故障录波
-   R,<prof>,<step>,<sFlow>,<eFlow>,<durMs>,<exitType>,<exitThr>,<stepName>
+   R,<prof>,<step>,<sFlow>,<eFlow>,<durMs>,<exitType>,<exitThr>,<stepName>[,<mode>,<sPress>,<ePress>]
    L,<prof>,<stepCount>,<profName>
    其他字符  : 紧急停机 */
 void Parse_Serial_Command(void) {
@@ -1012,10 +1078,10 @@ void Parse_Serial_Command(void) {
     u16 secs;
     u16 len;
     char *ptr;
-    char *toks[10];
+    char *toks[14];
     int ntok;
-    int prof, step, exit_type, step_cnt;
-    float sflow, eflow, ethr;
+    int prof, step, exit_type, step_cnt, mode;
+    float sflow, eflow, ethr, spress, epress;
     u32 dur;
 
     if(USART_RX_STA & 0x8000) {
@@ -1087,7 +1153,7 @@ void Parse_Serial_Command(void) {
             if(g_UiState != UI_STATE_STANDBY) {
                 printf("ERR:R_NOT_STANDBY\n");
             } else {
-                ntok = Split_Comma(ptr, toks, 10);
+                ntok = Split_Comma(ptr, toks, 14);
                 if(ntok >= 8) {
                     prof = atoi(toks[1]);
                     step = atoi(toks[2]);
@@ -1096,17 +1162,34 @@ void Parse_Serial_Command(void) {
                     dur = (u32)strtoul(toks[5], NULL, 10);
                     exit_type = atoi(toks[6]);
                     ethr = (float)atof(toks[7]);
+                    mode = STEP_MODE_FLOW;
+                    spress = OPV_TARGET_BAR;
+                    epress = OPV_TARGET_BAR;
+                    if(ntok >= 12) {
+                        mode = (atoi(toks[9]) == STEP_MODE_PRESS) ? STEP_MODE_PRESS : STEP_MODE_FLOW;
+                        spress = (float)atof(toks[10]);
+                        epress = (float)atof(toks[11]);
+                    }
                     if(prof >= 0 && prof < MAX_PROFILES && step >= 0 && step < MAX_RECIPE_STEPS) {
                         if(sflow < 0.0f) sflow = 0.0f;
                         if(sflow > 6.0f) sflow = 6.0f;
                         if(eflow < 0.0f) eflow = 0.0f;
                         if(eflow > 6.0f) eflow = 6.0f;
+                        if(spress < 0.5f) spress = 0.5f;
+                        if(spress > OPV_TARGET_BAR) spress = OPV_TARGET_BAR;
+                        if(epress < 0.5f) epress = 0.5f;
+                        if(epress > OPV_TARGET_BAR) epress = OPV_TARGET_BAR;
                         if(dur > 120000) dur = 120000;
                         g_RecipeDatabase[prof][step].startFlow = sflow;
                         g_RecipeDatabase[prof][step].endFlow = eflow;
                         g_RecipeDatabase[prof][step].durationMs = dur;
-                        g_RecipeDatabase[prof][step].exitType = (exit_type == 1) ? EXIT_PRESS_GREATER : EXIT_TIME_ONLY;
+                        if(exit_type == 1)      g_RecipeDatabase[prof][step].exitType = EXIT_PRESS_GREATER;
+                        else if(exit_type == 2) g_RecipeDatabase[prof][step].exitType = EXIT_FLOW_GREATER;
+                        else                    g_RecipeDatabase[prof][step].exitType = EXIT_TIME_ONLY;
                         g_RecipeDatabase[prof][step].exitThreshold = ethr;
+                        g_RecipeDatabase[prof][step].mode = (u8)mode;
+                        g_RecipeDatabase[prof][step].startPress = spress;
+                        g_RecipeDatabase[prof][step].endPress = epress;
                         if(ntok >= 9 && toks[8][0] != '\0') {
                             strncpy(g_RecipeDatabase[prof][step].name, toks[8], 9);
                             g_RecipeDatabase[prof][step].name[9] = '\0';
@@ -1167,6 +1250,19 @@ float Lookup_RPM_From_Table(const CalibrationPoint_t *table, int count, float p)
             return table[i].TargetRPM + (rn * dp / rp);
         }
     } return 1000.0f;
+}
+
+float Estimate_Flow_From_RPM_Press(float rpm, float press) {
+    float rpm_2_0, rpm_2_5, slope, est;
+    if(rpm < 500.0f) return 0.0f;
+    rpm_2_0 = Lookup_RPM_From_Table(TABLE_2_0, CNT_2_0, press);
+    rpm_2_5 = Lookup_RPM_From_Table(TABLE_2_5, CNT_2_5, press);
+    slope = (rpm_2_5 - rpm_2_0) * 2.0f;
+    if(slope < 20.0f) return 0.0f;
+    est = 2.0f + (rpm - rpm_2_0) / slope;
+    if(est < 0.0f) est = 0.0f;
+    if(est > 6.0f) est = 6.0f;
+    return est;
 }
 
 void Set_DAC_Safe(float v) {

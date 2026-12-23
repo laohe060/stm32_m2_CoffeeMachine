@@ -42,5 +42,7 @@ struct TelemetryFrame {
     int      step        = 0;
     int      trip        = 0;
     int      arbMode     = 0;  // 0=FLOW, 1=PRESS_OPV
+    float    targetPress = 8.8f;
+    float    estFlow     = 0.0f;
     uint32_t lastRxMs    = 0;
 };
