@@ -304,6 +304,10 @@ void loop() {
         memcpy(g_peerMac, g_pendingPeerMac, 6);
         g_paired = espnow_mac_valid(g_peerMac);
         if (g_paired) {
+            if (g_pendingPeerCh >= 1 && g_pendingPeerCh <= 13) {
+                g_channel = g_pendingPeerCh;
+            }
+            espnow_apply_rf(g_channel, g_txQdbm, g_lrMode);
             espnow_ensure_peer(g_peerMac);
             saveConfig();
         }
@@ -390,9 +394,15 @@ void loop() {
         }
     }
 
-    // Broadcast pairing beacon every 1s when unpaired
-    if (!g_paired && millis() - g_lastPairReqMs >= 1000) {
+    // Broadcast pairing beacon while hopping channels (1, 6, 11, then 2..13)
+    // so the coffee node automatically finds the Stamp Relay regardless of router channel!
+    if (!g_paired && millis() - g_lastPairReqMs >= 600) {
+        static const uint8_t kScanChs[] = {6, 1, 11, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13};
+        static uint8_t scanIdx = 0;
         g_lastPairReqMs = millis();
+        g_channel = kScanChs[scanIdx];
+        scanIdx = (scanIdx + 1) % (sizeof(kScanChs) / sizeof(kScanChs[0]));
+        espnow_apply_rf(g_channel, g_txQdbm, g_lrMode);
         sendPairReq();
     }
 
