@@ -160,13 +160,15 @@ void onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
 }
 
 void initEspNow() {
+    WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
-    WiFi.disconnect(true, true);
-    delay(50);
+    WiFi.disconnect(false, false); // Keep STA radio ON!
+    delay(100);
 
+    esp_wifi_start();
     esp_wifi_get_mac(WIFI_IF_STA, g_selfMac);
-    espnow_apply_rf(g_channel, g_txQdbm, g_lrMode);
     espnow_install_rssi_sniffer();
+    espnow_apply_rf(g_channel, g_txQdbm, g_lrMode);
 
     if (esp_now_init() != ESP_OK) {
         Serial.println("{\"type\":\"err\",\"msg\":\"esp_now_init_failed\"}");
