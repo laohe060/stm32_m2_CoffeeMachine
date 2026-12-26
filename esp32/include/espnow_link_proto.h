@@ -14,10 +14,10 @@
 constexpr uint8_t  ESPNOW_MAGIC_0          = 0xA5;
 constexpr uint8_t  ESPNOW_MAGIC_1          = 0x5A;
 constexpr uint8_t  ESPNOW_PROTO_VER        = 1;
-constexpr uint8_t  ESPNOW_DEFAULT_CHANNEL  = 6;    // Avoids main router ch 1
-constexpr uint8_t  ESPNOW_DEFAULT_TX_QDBM  = 60;   // 15.0 dBm (unit: 0.25 dBm)
-constexpr bool     ESPNOW_DEFAULT_LR_MODE  = true; // WIFI_PROTOCOL_LR
-constexpr uint16_t ESPNOW_MAX_PAYLOAD      = 232;  // 8B hdr + 232B + 2B CRC = 242B <= 250B
+constexpr uint8_t  ESPNOW_DEFAULT_CHANNEL  = 1;     // Matches main router H3C-2.4G (ch 1)
+constexpr uint8_t  ESPNOW_DEFAULT_TX_QDBM  = 34;    // 8.5 dBm (SuperMini stable sweet spot)
+constexpr bool     ESPNOW_DEFAULT_LR_MODE  = false; // Standard 11b/g/n for Wi-Fi+ESP-NOW relay
+constexpr uint16_t ESPNOW_MAX_PAYLOAD      = 232;   // 8B hdr + 232B + 2B CRC = 242B <= 250B
 
 constexpr uint8_t ESPNOW_BROADCAST_MAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 

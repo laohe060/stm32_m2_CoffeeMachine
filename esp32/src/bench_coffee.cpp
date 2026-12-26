@@ -65,7 +65,7 @@ WebServer         g_recoveryServer(80);
 uint32_t          g_lastPairReqMs      = 0;
 
 void loadConfig() {
-    g_prefs.begin("espnow_cfg", true);
+    g_prefs.begin("espnow_r1", true);
     if (g_prefs.getBytesLength("peer") == 6) {
         g_prefs.getBytes("peer", g_peerMac, 6);
         g_paired = espnow_mac_valid(g_peerMac);
@@ -77,7 +77,7 @@ void loadConfig() {
 }
 
 void saveConfig() {
-    g_prefs.begin("espnow_cfg", false);
+    g_prefs.begin("espnow_r1", false);
     if (g_paired) {
         g_prefs.putBytes("peer", g_peerMac, 6);
     } else {
@@ -144,6 +144,13 @@ void onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
         }
         case MSG_SET_RF: {
             if (hdr.len == sizeof(SetRfPayload)) {
+                if (!g_paired) {
+                    memcpy(g_pendingPeerMac, mac, 6);
+                    g_pendingPeerCh  = g_channel;
+                    g_pendingPeerLr  = g_lrMode ? 1 : 0;
+                    g_pendingPeerTx  = g_txQdbm;
+                    g_pendingPairAck = true;
+                }
                 memcpy(&g_pendingRfPayload, payload, sizeof(SetRfPayload));
                 g_pendingRfSeq    = hdr.seq;
                 g_pendingRfSwitch = true;
