@@ -1983,6 +1983,21 @@ function connectWS() {
 }
 
 function sendCmd(c) {
+  const wsOpen = (typeof ws !== 'undefined' && ws && ws.readyState === WebSocket.OPEN);
+  if (!wsOpen && gwRelayOnline) {
+    fetch(`${gwBase()}/api/cmd`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({cmd: c})
+    })
+    .then(r => r.json())
+    .then(res => {
+      if (!res.ok) log(`ESP-NOW 指令 ${c} 未收到 ACK`);
+      else log(`ESP-NOW 已下发: ${c}`);
+    })
+    .catch(e => log(`ESP-NOW 指令 ${c} 失败: ${e}`));
+    return;
+  }
   fetch(espBase() + '/api/cmd', {
     method: 'POST',
     headers: {'Content-Type': 'application/x-www-form-urlencoded'},
@@ -3139,6 +3154,10 @@ function exportDialinLog() {
   requestAnimationFrame(renderLoop);
 })();
 
+let gwRelayOnline = false;
+let gwLastSeq = -1;
+let gwLastLogTs = 0;
+
 function gwBase() {
   const nh = (document.getElementById('nasHost')?.value || '192.168.6.242').trim();
   return `http://${nh}:8092`;
@@ -3147,29 +3166,89 @@ function gwBase() {
 async function refreshLinkMode() {
   const badge = document.getElementById('relayModeBadge');
   const box = document.getElementById('relayHopStatus');
-  if (!badge || !box) return;
   try {
     const r = await fetch(`${gwBase()}/api/link_mode`, { cache: 'no-store' });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const d = await r.json();
     const isRelay = d.target_mode !== 'direct_wifi';
-    badge.textContent = d.switching ? '切换中...' : (isRelay ? 'ESP-NOW 中继' : '直连 Wi-Fi');
-    badge.style.background = d.coffee_online ? 'rgba(34,197,94,0.18)' : 'rgba(245,158,11,0.18)';
-    document.getElementById('btnModeRelay').className = isRelay ? 'sm primary' : 'sm';
-    document.getElementById('btnModeWifi').className = isRelay ? 'sm' : 'sm primary';
+    gwRelayOnline = !!(isRelay && d.coffee_online);
+    const wsOpen = (typeof ws !== 'undefined' && ws && ws.readyState === WebSocket.OPEN);
+    if (!wsOpen && gwRelayOnline) {
+      const wb = document.getElementById('wsBadge');
+      if (wb) { wb.textContent = 'ESP-NOW 在线'; wb.className = 'badge ok'; }
+    }
+    if (badge) {
+      badge.textContent = d.switching ? '切换中...' : (isRelay ? 'ESP-NOW 中继' : '直连 Wi-Fi');
+      badge.style.background = d.coffee_online ? 'rgba(34,197,94,0.18)' : 'rgba(245,158,11,0.18)';
+    }
+    const btnR = document.getElementById('btnModeRelay');
+    const btnW = document.getElementById('btnModeWifi');
+    if (btnR) btnR.className = isRelay ? 'sm primary' : 'sm';
+    if (btnW) btnW.className = isRelay ? 'sm' : 'sm primary';
     if (d.relay_ip) {
       const lnk = document.getElementById('lnkRelayOta');
       if (lnk) lnk.href = `http://${d.relay_ip}/update`;
     }
-    const c = d.coffee || {};
-    box.innerHTML =
-      `邮票中继: <b>${d.relay_online ? '在线' : '离线'}</b> (${d.relay_ip || '--'}) · Wi-Fi <b>${d.relay_wifi_rssi ?? '--'} dBm</b> · ch ${d.relay_ch ?? '--'} · ${d.relay_tx_dbm ?? '--'} dBm<br>` +
-      `咖啡机节点: <b>${d.coffee_online ? '在线' : '离线'}</b> (${c.fw_ver || '--'}) · 邮票收 <b>${d.relay_peer_rssi ?? '--'} dBm</b> · 咖啡机收 <b>${c.coffee_rx_rssi ?? '--'} dBm</b> · STM32 ${c.stm32_online ? '在线' : '--'}`;
+    if (box) {
+      const c = d.coffee || {};
+      box.innerHTML =
+        `邮票中继: <b>${d.relay_online ? '在线' : '离线'}</b> (${d.relay_ip || '--'}) · Wi-Fi <b>${d.relay_wifi_rssi ?? '--'} dBm</b> · ch ${d.relay_ch ?? '--'} · ${d.relay_tx_dbm ?? '--'} dBm<br>` +
+        `咖啡机节点: <b>${d.coffee_online ? '在线' : '离线'}</b> (${c.fw_ver || '--'}) · 邮票收 <b>${d.relay_peer_rssi ?? '--'} dBm</b> · 咖啡机收 <b>${c.coffee_rx_rssi ?? '--'} dBm</b> · STM32 ${c.stm32_online ? '在线' : '--'}`;
+    }
   } catch (e) {
-    badge.textContent = '网关未启动';
-    box.textContent = `未连上 NAS 网关 ${gwBase()}（确认 espresso-nas 已运行 espnow_gateway.py）`;
+    gwRelayOnline = false;
+    if (badge) badge.textContent = '网关未启动';
+    if (box) box.textContent = `未连上 NAS 网关 ${gwBase()}（确认 espresso-nas 已运行 espnow_gateway.py）`;
   }
 }
+
+async function pollGwTelemetry() {
+  const wsOpen = (typeof ws !== 'undefined' && ws && ws.readyState === WebSocket.OPEN);
+  if (wsOpen || !gwRelayOnline) return;
+  try {
+    const r = await fetch(`${gwBase()}/api/telemetry`, { cache: 'no-store' });
+    if (!r.ok) return;
+    const payload = await r.json();
+    const d = payload.telem;
+    if (d && typeof d.p !== 'undefined' && d.seq !== gwLastSeq) {
+      gwLastSeq = d.seq;
+      if (typeof d.va === 'undefined') d.va = Math.min(2.15, Math.max(0, d.v || 0));
+      if (typeof d.tp === 'undefined') d.tp = 8.8;
+      if (typeof d.ef === 'undefined') d.ef = 0.0;
+      wsFrames++;
+      if (prevBrew === 0 && d.b === 1) {
+        if (typeof replayState !== 'undefined' && replayState.active) exitReplay(true);
+        trace = [];
+        stepMarkers = [];
+        prevStep = d.s;
+      } else if (d.b === 1 && prevStep !== -1 && d.s !== prevStep) {
+        stepMarkers.push({ t: d.t, step: d.s });
+        prevStep = d.s;
+      }
+      prevBrew = d.b;
+      prevFrame = latestFrame;
+      latestFrame = d;
+      latestRecvTs = performance.now();
+      if (d.b === 1 || d.t > 0) {
+        trace.push(d);
+        if (trace.length > 2400) trace.shift();
+      }
+      domDirty = true;
+    }
+    if (Array.isArray(payload.logs)) {
+      payload.logs.forEach(item => {
+        if (item && item.ts > gwLastLogTs) {
+          gwLastLogTs = item.ts;
+          log(item.msg);
+        }
+      });
+    }
+  } catch (e) {}
+}
+
+setInterval(refreshLinkMode, 3000);
+setInterval(pollGwTelemetry, 120);
+setTimeout(refreshLinkMode, 300);
 
 async function switchLinkMode(mode) {
   const tip = mode === 'direct_wifi' ? '直连 Wi-Fi (8.5 dBm，90秒连不上自动退回 ESP-NOW)' : 'ESP-NOW 中继 (15 dBm)';
