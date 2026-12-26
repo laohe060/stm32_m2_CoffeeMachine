@@ -83,6 +83,10 @@ jobs:
           cp esp32/.pio/build/bench_coffee/esp32_factory_merged.bin dist-esp32/esp32_bench_coffee_merged.bin
           cp esp32/.pio/build/bench_dongle/esp32_firmware.bin dist-esp32/esp32_bench_dongle.bin
           cp esp32/.pio/build/bench_dongle/esp32_factory_merged.bin dist-esp32/esp32_bench_dongle_merged.bin
+          cp esp32/.pio/build/coffee_node/esp32_firmware.bin dist-esp32/esp32_coffee_node.bin
+          cp esp32/.pio/build/coffee_node/esp32_factory_merged.bin dist-esp32/esp32_coffee_node_merged.bin
+          cp esp32/.pio/build/nas_relay/esp32_firmware.bin dist-esp32/esp32_nas_relay.bin
+          cp esp32/.pio/build/nas_relay/esp32_factory_merged.bin dist-esp32/esp32_nas_relay_merged.bin
           (cd dist-esp32 && sha256sum *.bin > SHA256SUMS_ESP32.txt)
           cat dist-esp32/SHA256SUMS_ESP32.txt
 

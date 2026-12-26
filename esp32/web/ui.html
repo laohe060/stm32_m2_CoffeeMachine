@@ -790,6 +790,38 @@
 
     <!-- PAGE 5: SYSTEM, OTA & CONSOLE LOG -->
     <section id="page-system" class="page">
+      <div class="card" id="relayModeCard">
+        <div class="card-hd">
+          <span>ESP-NOW 中继 / 直连 Wi-Fi 模式切换</span>
+          <span id="relayModeBadge" class="pill">--</span>
+        </div>
+        <div class="grid2">
+          <div class="cfg-sub">
+            <div class="cfg-sub-title">连接方式（网页与 AI 共用开关）</div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin:6px 0 10px">
+              <button class="sm primary" id="btnModeRelay" onclick="switchLinkMode('espnow_relay')">切到 ESP-NOW 中继</button>
+              <button class="sm" id="btnModeWifi" onclick="switchLinkMode('direct_wifi')">切到 直连 Wi-Fi (8.5dBm)</button>
+              <button class="sm" onclick="refreshLinkMode()">刷新状态</button>
+            </div>
+            <div id="relayHopStatus" style="font-size:12px;color:var(--muted);line-height:1.7">
+              等待 NAS 网关（:8092）上报双跳信号...
+            </div>
+          </div>
+          <div class="cfg-sub">
+            <div class="cfg-sub-title">局域网无线更新（纯 ESP-NOW / 邮票 OTA）</div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin:6px 0 8px">
+              <select id="gwFwSelect" style="flex:1;min-width:160px;padding:4px 6px"></select>
+              <button class="sm" onclick="loadGwFwList()">刷新列表</button>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button class="sm primary" onclick="flashViaEspNow('coffee_esp32')">ESP-NOW 刷咖啡机</button>
+              <button class="sm" onclick="flashViaEspNow('stm32')">ESP-NOW 刷 STM32</button>
+              <a class="sm" id="lnkRelayOta" href="http://192.168.6.206/update" target="_blank" rel="noopener" style="text-decoration:none;padding:4px 8px;border:1px solid var(--border);border-radius:6px">邮票 OTA</a>
+            </div>
+            <div id="gwFwProgress" style="font-size:12px;color:var(--muted);margin-top:8px">空闲</div>
+          </div>
+        </div>
+      </div>
       <div class="card">
         <div class="card-hd"><span>连接与射频配置</span></div>
         <div class="grid2">
@@ -3101,8 +3133,99 @@ function exportDialinLog() {
   connectWS();
   refreshStatus(false);
   loadProfilesFromEsp(false);
+  refreshLinkMode();
+  loadGwFwList();
+  setInterval(refreshLinkMode, 4000);
   requestAnimationFrame(renderLoop);
 })();
+
+function gwBase() {
+  const nh = (document.getElementById('nasHost')?.value || '192.168.6.242').trim();
+  return `http://${nh}:8092`;
+}
+
+async function refreshLinkMode() {
+  const badge = document.getElementById('relayModeBadge');
+  const box = document.getElementById('relayHopStatus');
+  if (!badge || !box) return;
+  try {
+    const r = await fetch(`${gwBase()}/api/link_mode`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const d = await r.json();
+    const isRelay = d.target_mode !== 'direct_wifi';
+    badge.textContent = d.switching ? '切换中...' : (isRelay ? 'ESP-NOW 中继' : '直连 Wi-Fi');
+    badge.style.background = d.coffee_online ? 'rgba(34,197,94,0.18)' : 'rgba(245,158,11,0.18)';
+    document.getElementById('btnModeRelay').className = isRelay ? 'sm primary' : 'sm';
+    document.getElementById('btnModeWifi').className = isRelay ? 'sm' : 'sm primary';
+    if (d.relay_ip) {
+      const lnk = document.getElementById('lnkRelayOta');
+      if (lnk) lnk.href = `http://${d.relay_ip}/update`;
+    }
+    const c = d.coffee || {};
+    box.innerHTML =
+      `邮票中继: <b>${d.relay_online ? '在线' : '离线'}</b> (${d.relay_ip || '--'}) · Wi-Fi <b>${d.relay_wifi_rssi ?? '--'} dBm</b> · ch ${d.relay_ch ?? '--'} · ${d.relay_tx_dbm ?? '--'} dBm<br>` +
+      `咖啡机节点: <b>${d.coffee_online ? '在线' : '离线'}</b> (${c.fw_ver || '--'}) · 邮票收 <b>${d.relay_peer_rssi ?? '--'} dBm</b> · 咖啡机收 <b>${c.coffee_rx_rssi ?? '--'} dBm</b> · STM32 ${c.stm32_online ? '在线' : '--'}`;
+  } catch (e) {
+    badge.textContent = '网关未启动';
+    box.textContent = `未连上 NAS 网关 ${gwBase()}（确认 espresso-nas 已运行 espnow_gateway.py）`;
+  }
+}
+
+async function switchLinkMode(mode) {
+  const tip = mode === 'direct_wifi' ? '直连 Wi-Fi (8.5 dBm，90秒连不上自动退回 ESP-NOW)' : 'ESP-NOW 中继 (15 dBm)';
+  if (!confirm(`确定将咖啡机 ESP32 切换到 ${tip} 并重启吗？`)) return;
+  try {
+    const r = await fetch(`${gwBase()}/api/link_mode`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, wifi_timeout_s: 90, coffee_ip: document.getElementById('espHost')?.value || '' })
+    });
+    const d = await r.json();
+    alert(d.ok ? `已下发切换指令：${mode}（设备正在重启，约 5 秒后上线）` : `切换失败：${d.msg || ''}`);
+    setTimeout(refreshLinkMode, 3500);
+  } catch (e) {
+    alert(`请求 NAS 网关失败：${e.message}`);
+  }
+}
+
+async function loadGwFwList() {
+  const sel = document.getElementById('gwFwSelect');
+  if (!sel) return;
+  try {
+    const r = await fetch(`${gwBase()}/api/fw/list`, { cache: 'no-store' });
+    const d = await r.json();
+    sel.innerHTML = (d.files || []).map(f => `<option value="${f.name}">${f.name} (${(f.size/1024).toFixed(0)} KB)</option>`).join('') || '<option value="">/data/fw/ 暂无 .bin</option>';
+  } catch (e) {
+    sel.innerHTML = '<option value="">网关未连接</option>';
+  }
+}
+
+async function flashViaEspNow(target) {
+  const file = document.getElementById('gwFwSelect')?.value || '';
+  if (!file) { alert('请先在下拉框选择 /data/fw/ 下的 .bin 固件'); return; }
+  if (target === 'stm32' && !confirm(`安全提示：烧录 STM32 (${file}) 前请确保机器处于待机零压零转速状态！确认继续？`)) return;
+  if (target === 'coffee_esp32' && !confirm(`确认通过纯 ESP-NOW 分片更新咖啡机 ESP32 (${file})？`)) return;
+  const pg = document.getElementById('gwFwProgress');
+  try {
+    const r = await fetch(`${gwBase()}/api/fw/flash`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target, file })
+    });
+    const d = await r.json();
+    if (!d.ok) { pg.textContent = `启动失败: ${d.msg}`; return; }
+    const timer = setInterval(async () => {
+      try {
+        const sr = await fetch(`${gwBase()}/api/fw/status`, { cache: 'no-store' });
+        const s = await sr.json();
+        pg.textContent = `[${s.pct}%] ${s.msg}`;
+        if (s.done) clearInterval(timer);
+      } catch (e) { clearInterval(timer); }
+    }, 1000);
+  } catch (e) {
+    pg.textContent = `请求失败: ${e.message}`;
+  }
+}
 </script>
 </body>
 </html>

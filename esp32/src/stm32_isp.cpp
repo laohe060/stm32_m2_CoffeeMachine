@@ -265,7 +265,8 @@ bool stm32IspCheckSafety(const TelemetryFrame& tf, String& errOut) {
     return true;
 }
 
-IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf, IspProgressCb progressCb) {
+IspResult stm32IspFlashFromFile(const char* path, size_t expectedSize, const TelemetryFrame& tf,
+                                IspProgressCb progressCb, bool removeAfter) {
     IspResult res;
     String err;
     if (!stm32IspCheckSafety(tf, err)) {
@@ -273,18 +274,15 @@ IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf, IspP
         return res;
     }
 
-    if (progressCb) progressCb(0, "Downloading...");
-    size_t fwSize = 0;
-    if (!downloadFirmware(url, fwSize, err)) {
-        res.message = err;
+    File f = LittleFS.open(path, FILE_READ);
+    if (!f) {
+        res.message = "Missing staged firmware file";
         return res;
     }
-
-    File f = LittleFS.open(TMP_FW_PATH, FILE_READ);
-    if (!f || f.size() != fwSize) {
-        size_t actual = f ? f.size() : 0;
-        if (f) f.close();
-        res.message = "LittleFS file size mismatch (" + String(actual) + "/" + String(fwSize) + ")";
+    size_t fwSize = f.size();
+    if (fwSize == 0 || (expectedSize > 0 && fwSize != expectedSize)) {
+        f.close();
+        res.message = "LittleFS file size mismatch (" + String(fwSize) + "/" + String(expectedSize) + ")";
         return res;
     }
 
@@ -369,11 +367,29 @@ IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf, IspP
     }
 
     f.close();
-    LittleFS.remove(TMP_FW_PATH);
+    if (removeAfter) LittleFS.remove(path);
     exitBootloaderToNormal();
 
     res.ok = true;
     res.bytesFlashed = fwSize;
     res.message = "Flashed and verified " + String(fwSize) + " bytes";
     return res;
+}
+
+IspResult stm32IspFlashFromUrl(const String& url, const TelemetryFrame& tf, IspProgressCb progressCb) {
+    IspResult res;
+    String err;
+    if (!stm32IspCheckSafety(tf, err)) {
+        res.message = err;
+        return res;
+    }
+
+    if (progressCb) progressCb(0, "Downloading...");
+    size_t fwSize = 0;
+    if (!downloadFirmware(url, fwSize, err)) {
+        res.message = err;
+        return res;
+    }
+
+    return stm32IspFlashFromFile(TMP_FW_PATH, fwSize, tf, progressCb, true);
 }

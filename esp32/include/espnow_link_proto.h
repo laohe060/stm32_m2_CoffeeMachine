@@ -11,45 +11,70 @@
 // Unified ESP-NOW LR Binary Frame Protocol (Stage 1 Bench & Stage 2 Production)
 // ============================================================================
 
-constexpr uint8_t  ESPNOW_MAGIC_0          = 0xA5;
-constexpr uint8_t  ESPNOW_MAGIC_1          = 0x5A;
-constexpr uint8_t  ESPNOW_PROTO_VER        = 1;
-constexpr uint8_t  ESPNOW_DEFAULT_CHANNEL  = 1;     // Matches main router H3C-2.4G (ch 1)
-constexpr uint8_t  ESPNOW_DEFAULT_TX_QDBM  = 34;    // 8.5 dBm (SuperMini stable sweet spot)
-constexpr bool     ESPNOW_DEFAULT_LR_MODE  = false; // Standard 11b/g/n for Wi-Fi+ESP-NOW relay
-constexpr uint16_t ESPNOW_MAX_PAYLOAD      = 232;   // 8B hdr + 232B + 2B CRC = 242B <= 250B
+constexpr uint8_t  ESPNOW_MAGIC_0                = 0xA5;
+constexpr uint8_t  ESPNOW_MAGIC_1                = 0x5A;
+constexpr uint8_t  ESPNOW_PROTO_VER              = 1;
+constexpr uint8_t  ESPNOW_DEFAULT_CHANNEL        = 6;     // Main router H3C-2.4G actual ch 6
+constexpr uint8_t  ESPNOW_DEFAULT_TX_QDBM        = 60;    // 15.0 dBm (unit: 0.25 dBm)
+constexpr uint8_t  ESPNOW_COFFEE_DEFAULT_TX_QDBM = 60;    // 15.0 dBm (uplink -73.9 dBm, 0% loss)
+constexpr uint8_t  ESPNOW_RELAY_DEFAULT_TX_QDBM  = 78;    // 19.5 dBm (downlink -88.6 dBm, 0% loss)
+constexpr uint8_t  WIFI_DIRECT_DEFAULT_TX_QDBM   = 34;    // 8.5 dBm (stable direct router Wi-Fi)
+constexpr bool     ESPNOW_DEFAULT_LR_MODE        = false; // Standard 11b/g/n for Wi-Fi+ESP-NOW relay
+constexpr uint16_t ESPNOW_MAX_PAYLOAD            = 232;   // 8B hdr + 232B + 2B CRC = 242B <= 250B
 
 constexpr uint8_t ESPNOW_BROADCAST_MAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
+enum EspNowLinkMode : uint8_t {
+    LINK_MODE_ESPNOW_RELAY = 0,
+    LINK_MODE_DIRECT_WIFI  = 1,
+};
+
 enum EspNowMsgType : uint8_t {
     // Pairing & Discovery
-    MSG_PAIR_REQ      = 0x01,
-    MSG_PAIR_ACK      = 0x02,
+    MSG_PAIR_REQ       = 0x01,
+    MSG_PAIR_ACK       = 0x02,
+    MSG_HEARTBEAT      = 0x03,
 
     // Stage 1 Link Benchmark
-    MSG_PING          = 0x10,
-    MSG_PONG          = 0x11,
-    MSG_STREAM_START  = 0x12,
-    MSG_STREAM_DATA   = 0x13,
-    MSG_SET_RF        = 0x14,
-    MSG_SET_RF_ACK    = 0x15,
+    MSG_PING           = 0x10,
+    MSG_PONG           = 0x11,
+    MSG_STREAM_START   = 0x12,
+    MSG_STREAM_DATA    = 0x13,
+    MSG_SET_RF         = 0x14,
+    MSG_SET_RF_ACK     = 0x15,
 
-    // Stage 2 Production (reserved)
-    MSG_TELEM_25HZ    = 0x20,
-    MSG_CMD_REQ       = 0x21,
-    MSG_CMD_ACK       = 0x22,
-    MSG_BLACKBOX_REQ  = 0x23,
-    MSG_BLACKBOX_DATA = 0x24,
+    // Stage 2 Production
+    MSG_TELEM_25HZ     = 0x20,
+    MSG_CMD_REQ        = 0x21,
+    MSG_CMD_ACK        = 0x22,
+    MSG_BLACKBOX_REQ   = 0x23,
+    MSG_BLACKBOX_DATA  = 0x24,
+    MSG_SET_LINK_MODE  = 0x25,
+    MSG_SET_LINK_ACK   = 0x26,
+    MSG_STM32_LINE     = 0x27, // Non-telemetry STM32 reply/event line (OK:R, EV:..., ST:...)
 
-    // Stage 2 Pure ESP-NOW Firmware Transfer (reserved)
-    MSG_FW_BEGIN      = 0x30,
-    MSG_FW_CHUNK      = 0x31,
-    MSG_FW_ACK        = 0x32,
-    MSG_FW_COMMIT     = 0x33,
+    // Stage 2 Pure ESP-NOW Firmware Transfer
+    MSG_FW_BEGIN       = 0x30,
+    MSG_FW_CHUNK       = 0x31,
+    MSG_FW_ACK         = 0x32,
+    MSG_FW_COMMIT      = 0x33,
+    MSG_FW_PROGRESS    = 0x34,
 
     // Emergency Wi-Fi / AP Recovery OTA
-    MSG_RECOVERY_WIFI = 0x40,
-    MSG_RECOVERY_ACK  = 0x41,
+    MSG_RECOVERY_WIFI  = 0x40,
+    MSG_RECOVERY_ACK   = 0x41,
+};
+
+enum EspNowCmdCode : uint8_t {
+    CMD_STM32_RAW      = 1, // Payload ASCII forwarded to STM32 Serial1
+    CMD_REBOOT         = 2,
+    CMD_PING_DIAG      = 3,
+    CMD_SYNC_PROFILE   = 4, // Trigger profile sync (raw payload optional)
+};
+
+enum EspNowFwTarget : uint8_t {
+    FW_TARGET_STM32_ISP = 0,
+    FW_TARGET_ESP32_OTA = 1,
 };
 
 struct __attribute__((packed)) EspNowFrameHeader {
@@ -62,11 +87,96 @@ struct __attribute__((packed)) EspNowFrameHeader {
 };
 
 struct __attribute__((packed)) PairPayload {
-    uint8_t role;       // 1 = coffee_node, 2 = nas_dongle
+    uint8_t role;       // 1 = coffee_node, 2 = nas_relay
     uint8_t channel;
     uint8_t lr_mode;
     uint8_t tx_qdbm;
     uint8_t mac[6];
+};
+
+struct __attribute__((packed)) HeartbeatPayload {
+    uint8_t  role;         // 1 = coffee_node, 2 = nas_relay
+    uint8_t  link_mode;    // EspNowLinkMode
+    uint8_t  channel;
+    uint8_t  tx_qdbm;
+    int8_t   rx_rssi;      // Last RSSI measured from peer
+    uint8_t  stm32_online; // 1 if STM32 D,... received within 2s
+    uint8_t  is_brewing;   // 1 if b==1
+    uint8_t  paired;
+    uint32_t uptime_s;
+    uint32_t free_heap;
+    char     fw_ver[16];
+};
+
+struct __attribute__((packed)) Telem25HzHeader {
+    uint32_t shot_id;
+    uint16_t frame_seq;
+    int16_t  scale_g_x10;    // Reserved for future NimBLE coffee scale (0.1g)
+    int16_t  scale_flow_x10; // Reserved for future NimBLE coffee scale (0.1g/s)
+    // Followed by raw ASCII D,...*XX payload (without CR/LF)
+};
+
+struct __attribute__((packed)) CmdReqHeader {
+    uint16_t cmd_id;
+    uint8_t  code;   // EspNowCmdCode
+    uint8_t  flags;
+    // Followed by optional ASCII command string
+};
+
+struct __attribute__((packed)) CmdAckHeader {
+    uint16_t cmd_id;
+    uint8_t  status; // 0 = OK, 1 = ERR
+    uint8_t  reserved;
+    // Followed by optional short ASCII message
+};
+
+struct __attribute__((packed)) SetLinkModePayload {
+    uint8_t  target_mode;    // EspNowLinkMode (0 = ESP-NOW Relay, 1 = Direct Wi-Fi)
+    uint8_t  wifi_timeout_s; // Auto-failback timeout in seconds (default 90)
+    uint16_t reserved;
+};
+
+struct __attribute__((packed)) BlackboxReqPayload {
+    uint32_t shot_id;
+    uint16_t start_seq;
+    uint16_t count; // Max frames requested
+};
+
+struct __attribute__((packed)) BlackboxDataHeader {
+    uint32_t shot_id;
+    uint16_t frame_seq;
+    uint8_t  done;     // 1 = last frame / not found
+    uint8_t  reserved;
+    // Followed by raw ASCII D,... line (without CR/LF)
+};
+
+struct __attribute__((packed)) FwBeginPayload {
+    uint8_t  target;        // EspNowFwTarget (0 = STM32_ISP, 1 = ESP32_OTA)
+    uint8_t  reserved;
+    uint16_t chunk_size;    // e.g. 200 bytes
+    uint32_t total_size;
+    uint32_t crc32;         // Standard IEEE CRC32 of full .bin
+};
+
+struct __attribute__((packed)) FwChunkHeader {
+    uint32_t offset;
+    uint16_t len;
+    // Followed by `len` raw firmware bytes (<= 200B)
+};
+
+struct __attribute__((packed)) FwAckPayload {
+    uint8_t  status;        // 0 = OK, 1 = NACK/RETRY, 2 = ERR_ABORT, 3 = COMPLETE
+    uint8_t  target;
+    uint16_t reserved;
+    uint32_t next_offset;
+};
+
+struct __attribute__((packed)) FwProgressPayload {
+    uint8_t  target;
+    uint8_t  pct;           // 0..100, or 255 on error
+    uint8_t  done;          // 1 = finished
+    uint8_t  ok;            // 1 = success
+    char     msg[48];
 };
 
 struct __attribute__((packed)) PingPayload {
@@ -121,6 +231,19 @@ inline uint16_t espnow_crc16(const uint8_t* data, size_t len) {
         }
     }
     return crc;
+}
+
+// Incremental IEEE 802.3 CRC32 (matches Python zlib.crc32)
+inline uint32_t espnow_crc32_update(uint32_t crc, const uint8_t* data, size_t len) {
+    crc = ~crc;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; ++b) {
+            uint32_t mask = -(crc & 1u);
+            crc = (crc >> 1) ^ (0xEDB88320u & mask);
+        }
+    }
+    return ~crc;
 }
 
 inline size_t espnow_build_frame(uint8_t* out, size_t outCap, uint8_t type, uint16_t seq,
