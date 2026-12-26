@@ -71,7 +71,7 @@ jobs:
       - name: Install PlatformIO CLI
         run: python -m pip install --upgrade pip platformio
 
-      - name: Build ESP32-C3 firmware
+      - name: Build ESP32-C3 firmware (production + ESP-NOW Stage 1 bench)
         run: pio run -d esp32
 
       - name: Package ESP32 artifacts
@@ -79,7 +79,11 @@ jobs:
           mkdir -p dist-esp32
           cp esp32/.pio/build/esp32-c3-supermini/esp32_firmware.bin dist-esp32/
           cp esp32/.pio/build/esp32-c3-supermini/esp32_factory_merged.bin dist-esp32/
-          (cd dist-esp32 && sha256sum esp32_firmware.bin esp32_factory_merged.bin > SHA256SUMS_ESP32.txt)
+          cp esp32/.pio/build/bench_coffee/esp32_firmware.bin dist-esp32/esp32_bench_coffee.bin
+          cp esp32/.pio/build/bench_coffee/esp32_factory_merged.bin dist-esp32/esp32_bench_coffee_merged.bin
+          cp esp32/.pio/build/bench_dongle/esp32_firmware.bin dist-esp32/esp32_bench_dongle.bin
+          cp esp32/.pio/build/bench_dongle/esp32_factory_merged.bin dist-esp32/esp32_bench_dongle_merged.bin
+          (cd dist-esp32 && sha256sum *.bin > SHA256SUMS_ESP32.txt)
           cat dist-esp32/SHA256SUMS_ESP32.txt
 
       - name: Upload ESP32 artifacts
@@ -87,8 +91,7 @@ jobs:
         with:
           name: esp32-c3-firmware
           path: |
-            dist-esp32/esp32_firmware.bin
-            dist-esp32/esp32_factory_merged.bin
+            dist-esp32/*.bin
             dist-esp32/SHA256SUMS_ESP32.txt
 
   release:
