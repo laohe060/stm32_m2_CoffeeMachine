@@ -132,5 +132,9 @@ jobs:
             release-dist/stm32_firmware.map
             release-dist/esp32_firmware.bin
             release-dist/esp32_factory_merged.bin
+            release-dist/esp32_nas_relay.bin
+            release-dist/esp32_nas_relay_merged.bin
+            release-dist/esp32_coffee_node.bin
+            release-dist/esp32_coffee_node_merged.bin
             release-dist/SHA256SUMS.txt
           generate_release_notes: true
