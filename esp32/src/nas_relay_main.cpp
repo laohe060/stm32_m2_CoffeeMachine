@@ -21,7 +21,7 @@
 // ============================================================================
 
 #ifndef FW_VERSION
-#define FW_VERSION "relay-2.0.0"
+#define FW_VERSION "relay-2.1.0"
 #endif
 
 namespace {
@@ -77,6 +77,32 @@ volatile int8_t   g_statPeerRssi   = -127;
 
 volatile bool g_gotPairReq         = false;
 uint8_t       g_pairReqMac[6]      = {0};
+
+// Direct-to-Relay HTTP API state (bypasses NAS :8092 gateway completely!)
+volatile uint32_t g_coffeeLastMs   = 0;
+HeartbeatPayload  g_coffeeHb       = {};
+volatile bool     g_hasCoffeeHb    = false;
+
+char              g_latestTelemLine[192] = {0};
+volatile uint32_t g_latestShotId   = 0;
+volatile uint16_t g_latestFrameSeq = 0;
+volatile uint32_t g_latestTelemSeq = 0;
+volatile bool     g_hasTelem       = false;
+
+volatile uint16_t g_cmdSeqId       = 0;
+volatile uint16_t g_lastAckCmdId   = 0;
+volatile uint8_t  g_lastAckStatus  = 0;
+volatile bool     g_gotCmdAck      = false;
+volatile bool     g_gotLinkAck     = false;
+
+constexpr int LOG_RING_CAP = 8;
+struct RelayLogItem {
+    uint32_t ts;
+    char     msg[128];
+};
+RelayLogItem g_logRing[LOG_RING_CAP];
+volatile int g_logHead = 0;
+volatile int g_logCount = 0;
 
 String        g_cliLine;
 
@@ -152,7 +178,42 @@ void onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
         return;
     }
 
-    // Forward all production frames transparently to Armbian NAS
+    // Cache decoded state locally on Stamp so browser can talk directly to Relay (bypassing NAS)
+    if (hdr.type == MSG_HEARTBEAT && hdr.len >= sizeof(HeartbeatPayload)) {
+        memcpy(&g_coffeeHb, payload, sizeof(HeartbeatPayload));
+        g_hasCoffeeHb = true;
+        g_coffeeLastMs = millis();
+    } else if (hdr.type == MSG_TELEM_25HZ && hdr.len > sizeof(Telem25HzHeader)) {
+        Telem25HzHeader th;
+        memcpy(&th, payload, sizeof(Telem25HzHeader));
+        size_t textLen = hdr.len - sizeof(Telem25HzHeader);
+        if (textLen >= sizeof(g_latestTelemLine)) textLen = sizeof(g_latestTelemLine) - 1;
+        memcpy(g_latestTelemLine, payload + sizeof(Telem25HzHeader), textLen);
+        g_latestTelemLine[textLen] = '\0';
+        g_latestShotId = th.shot_id;
+        g_latestFrameSeq = th.frame_seq;
+        g_latestTelemSeq = g_latestTelemSeq + 1;
+        g_hasTelem = true;
+        g_coffeeLastMs = millis();
+    } else if (hdr.type == MSG_CMD_ACK && hdr.len >= sizeof(CmdAckHeader)) {
+        CmdAckHeader ah;
+        memcpy(&ah, payload, sizeof(CmdAckHeader));
+        g_lastAckCmdId = ah.cmd_id;
+        g_lastAckStatus = ah.status;
+        g_gotCmdAck = true;
+    } else if (hdr.type == MSG_SET_LINK_ACK) {
+        g_gotLinkAck = true;
+    } else if (hdr.type == MSG_STM32_LINE && hdr.len > 0) {
+        int idx = g_logHead;
+        size_t n = hdr.len < 127 ? hdr.len : 127;
+        memcpy(g_logRing[idx].msg, payload, n);
+        g_logRing[idx].msg[n] = '\0';
+        g_logRing[idx].ts = millis();
+        g_logHead = (idx + 1) % LOG_RING_CAP;
+        if (g_logCount < LOG_RING_CAP) g_logCount = g_logCount + 1;
+    }
+
+    // Still forward all production frames transparently to Armbian NAS if listening
     enqueueToNas(data, len);
 }
 
@@ -219,7 +280,206 @@ void sendBeaconToNas() {
     }
 }
 
+void sendCors() {
+    g_http.sendHeader("Access-Control-Allow-Origin", "*");
+    g_http.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    g_http.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+    g_http.sendHeader("Connection", "close");
+}
+
+String jsonEscape(const char* s) {
+    String out;
+    for (size_t i = 0; s[i] != '\0'; ++i) {
+        char c = s[i];
+        if (c == '"' || c == '\\') { out += '\\'; out += c; }
+        else if (c >= 32) { out += c; }
+    }
+    return out;
+}
+
+String buildLinkModeJson() {
+    String ipStr = g_wifiOnline ? WiFi.localIP().toString() : "0.0.0.0";
+    int wifiRssi = g_wifiOnline ? WiFi.RSSI() : -127;
+    uint8_t activeCh = g_wifiOnline ? static_cast<uint8_t>(WiFi.channel()) : g_channel;
+    bool coffeeOnline = g_hasCoffeeHb && (millis() - g_coffeeLastMs < 6000u);
+    char fwStr[17];
+    memcpy(fwStr, g_coffeeHb.fw_ver, 16);
+    fwStr[16] = '\0';
+
+    char buf[512];
+    snprintf(buf, sizeof(buf),
+             "{\"target_mode\":\"espnow_relay\",\"switching\":false,\"direct_relay\":true,"
+             "\"relay_online\":true,\"relay_ip\":\"%s\",\"relay_wifi_rssi\":%d,"
+             "\"relay_peer_rssi\":%d,\"relay_tx_dbm\":%.2f,\"relay_ch\":%u,\"relay_ver\":\"%s\","
+             "\"coffee_online\":%s,\"coffee_ip\":\"\",\"coffee\":{"
+             "\"role\":%u,\"link_mode\":\"espnow_relay\",\"ch\":%u,\"tx_dbm\":%.2f,"
+             "\"coffee_rx_rssi\":%d,\"stm32_online\":%s,\"is_brewing\":%s,\"paired\":%s,"
+             "\"uptime_s\":%lu,\"free_heap\":%lu,\"fw_ver\":\"%s\"}}",
+             ipStr.c_str(), wifiRssi, static_cast<int>(g_statPeerRssi), g_txQdbm / 4.0f,
+             activeCh, FW_VERSION, coffeeOnline ? "true" : "false",
+             static_cast<unsigned>(g_coffeeHb.role), static_cast<unsigned>(g_coffeeHb.channel),
+             g_coffeeHb.tx_qdbm / 4.0f, static_cast<int>(g_coffeeHb.rx_rssi),
+             g_coffeeHb.stm32_online ? "true" : "false",
+             g_coffeeHb.is_brewing ? "true" : "false",
+             g_coffeeHb.paired ? "true" : "false",
+             static_cast<unsigned long>(g_coffeeHb.uptime_s),
+             static_cast<unsigned long>(g_coffeeHb.free_heap),
+             fwStr);
+    return String(buf);
+}
+
+String buildTelemetryJson() {
+    String out = "{\"telem\":";
+    if (!g_hasTelem || strncmp(g_latestTelemLine, "D,", 2) != 0) {
+        out += "null";
+    } else {
+        char copy[192];
+        strncpy(copy, g_latestTelemLine, sizeof(copy) - 1);
+        copy[sizeof(copy) - 1] = '\0';
+        char* star = strchr(copy, '*');
+        if (star) *star = '\0';
+
+        char* f[15];
+        int n = 0;
+        char* p = copy;
+        f[n++] = p;
+        while (*p && n < 15) {
+            if (*p == ',') { *p = '\0'; f[n++] = p + 1; }
+            p++;
+        }
+        if (n >= 10) {
+            unsigned long t = strtoul(f[1], nullptr, 10);
+            float pr = atof(f[2]), fl = atof(f[3]), rpm = atof(f[4]), trpm = atof(f[5]), vc = atof(f[6]);
+            int b = atoi(f[7]), s = atoi(f[8]), e = atoi(f[9]);
+            float va = (n >= 11) ? atof(f[10]) : (vc > 2.15f ? 2.15f : (vc < 0.0f ? 0.0f : vc));
+            int m = (n >= 12) ? atoi(f[11]) : (pr >= 8.70f ? 1 : 0);
+            float tp = (n >= 13) ? atof(f[12]) : 8.80f;
+            float ef = (n >= 14) ? atof(f[13]) : 0.0f;
+            char tb[320];
+            snprintf(tb, sizeof(tb),
+                     "{\"t\":%lu,\"p\":%.2f,\"f\":%.2f,\"rpm\":%.0f,\"trpm\":%.0f,"
+                     "\"v\":%.2f,\"va\":%.2f,\"b\":%d,\"s\":%d,\"e\":%d,\"m\":%d,"
+                     "\"tp\":%.2f,\"ef\":%.2f,\"shot_id\":%lu,\"seq\":%lu}",
+                     t, pr, fl, rpm, trpm, vc, va, b, s, e, m, tp, ef,
+                     static_cast<unsigned long>(g_latestShotId),
+                     static_cast<unsigned long>(g_latestTelemSeq));
+            out += tb;
+        } else {
+            out += "null";
+        }
+    }
+    out += ",\"logs\":[";
+    int cnt = g_logCount;
+    int start = (g_logHead - cnt + LOG_RING_CAP) % LOG_RING_CAP;
+    for (int i = 0; i < cnt; ++i) {
+        int idx = (start + i) % LOG_RING_CAP;
+        if (i > 0) out += ",";
+        out += "{\"ts\":";
+        out += String(g_logRing[idx].ts);
+        out += ",\"msg\":\"";
+        out += jsonEscape(g_logRing[idx].msg);
+        out += "\"}";
+    }
+    out += "]}";
+    return out;
+}
+
 void setupHttpServer() {
+    g_http.on("/api/link_mode", HTTP_OPTIONS, []() { sendCors(); g_http.send(204); });
+    g_http.on("/api/telemetry", HTTP_OPTIONS, []() { sendCors(); g_http.send(204); });
+    g_http.on("/api/cmd",       HTTP_OPTIONS, []() { sendCors(); g_http.send(204); });
+
+    g_http.on("/api/link_mode", HTTP_GET, []() {
+        sendCors();
+        g_http.send(200, "application/json", buildLinkModeJson());
+    });
+
+    g_http.on("/api/telemetry", HTTP_GET, []() {
+        sendCors();
+        g_http.send(200, "application/json", buildTelemetryJson());
+    });
+
+    g_http.on("/api/cmd", HTTP_POST, []() {
+        sendCors();
+        String cmd = g_http.arg("c");
+        if (cmd.length() == 0) cmd = g_http.arg("cmd");
+        if (cmd.length() == 0) {
+            String body = g_http.arg("plain");
+            int idx = body.indexOf("\"cmd\"");
+            if (idx >= 0) {
+                int q1 = body.indexOf('"', body.indexOf(':', idx) + 1);
+                int q2 = q1 >= 0 ? body.indexOf('"', q1 + 1) : -1;
+                if (q1 >= 0 && q2 > q1) cmd = body.substring(q1 + 1, q2);
+            }
+        }
+        cmd.trim();
+        if (cmd.length() == 0 || !g_paired) {
+            g_http.send(400, "application/json", "{\"ok\":false,\"msg\":\"Missing cmd or unpaired\"}");
+            return;
+        }
+        uint16_t cid = ++g_cmdSeqId;
+        uint8_t pay[96];
+        CmdReqHeader ch;
+        ch.cmd_id = cid;
+        ch.code   = CMD_STM32_RAW;
+        ch.flags  = 0;
+        size_t clen = cmd.length() < 80 ? cmd.length() : 80;
+        memcpy(pay, &ch, sizeof(ch));
+        memcpy(pay + sizeof(ch), cmd.c_str(), clen);
+
+        uint8_t frame[128];
+        size_t flen = espnow_build_frame(frame, sizeof(frame), MSG_CMD_REQ, ++g_txSeq, pay, sizeof(ch) + clen);
+        bool acked = false;
+        if (flen > 0) {
+            for (int attempt = 0; attempt < 5 && !acked; ++attempt) {
+                g_gotCmdAck = false;
+                esp_now_send(g_peerMac, frame, flen);
+                g_statEspNowTx++;
+                uint32_t t0 = millis();
+                while (millis() - t0 < 180) {
+                    if (g_gotCmdAck && g_lastAckCmdId == cid) {
+                        acked = (g_lastAckStatus == 0);
+                        break;
+                    }
+                    delay(4);
+                }
+            }
+        }
+        char resp[128];
+        snprintf(resp, sizeof(resp), "{\"ok\":%s,\"cmd\":\"%s\",\"cmd_id\":%u}",
+                 acked ? "true" : "false", jsonEscape(cmd.c_str()).c_str(), static_cast<unsigned>(cid));
+        g_http.send(200, "application/json", resp);
+    });
+
+    g_http.on("/api/link_mode", HTTP_POST, []() {
+        sendCors();
+        String body = g_http.arg("plain");
+        bool toWifi = (body.indexOf("direct_wifi") >= 0);
+        SetLinkModePayload lp;
+        lp.target_mode = toWifi ? LINK_MODE_DIRECT_WIFI : LINK_MODE_ESPNOW_RELAY;
+        lp.wifi_timeout_s = 90;
+        lp.reserved = 0;
+        uint8_t frame[64];
+        size_t flen = espnow_build_frame(frame, sizeof(frame), MSG_SET_LINK_MODE, ++g_txSeq, &lp, sizeof(lp));
+        bool acked = false;
+        if (g_paired && flen > 0) {
+            for (int i = 0; i < 4 && !acked; ++i) {
+                g_gotLinkAck = false;
+                esp_now_send(g_peerMac, frame, flen);
+                g_statEspNowTx++;
+                uint32_t t0 = millis();
+                while (millis() - t0 < 250) {
+                    if (g_gotLinkAck) { acked = true; break; }
+                    delay(5);
+                }
+            }
+        }
+        char resp[128];
+        snprintf(resp, sizeof(resp), "{\"ok\":true,\"mode\":\"%s\",\"acked\":%s}",
+                 toWifi ? "direct_wifi" : "espnow_relay", acked ? "true" : "false");
+        g_http.send(200, "application/json", resp);
+    });
+
     g_http.on("/", HTTP_GET, []() {
         String html = "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
                       "<title>ESP32-C3 Relay</title></head><body style='font-family:sans-serif;max-width:520px;margin:20px auto;padding:0 12px'>"
@@ -278,14 +538,30 @@ void initWifiAndEspNow() {
     esp_wifi_get_mac(WIFI_IF_STA, g_selfMac);
 
     if (g_wifiSsid.length() > 0) {
-        WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
-        uint32_t t0 = millis();
-        while (millis() - t0 < 12000) {
-            if (WiFi.status() == WL_CONNECTED) {
-                g_wifiOnline = true;
-                break;
+        // Automatic TX power step-down fallback: if high TX fails to connect, step down 19.5 -> 15 -> 11 -> 8.5 dBm
+        const uint8_t tiers[] = {78, 60, 44, 34};
+        uint8_t origTx = g_txQdbm;
+        for (int ti = 0; ti < 4 && !g_wifiOnline; ++ti) {
+            if (tiers[ti] > g_txQdbm) continue;
+            g_txQdbm = tiers[ti];
+            esp_wifi_set_max_tx_power(static_cast<int8_t>(g_txQdbm));
+            WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
+            uint32_t t0 = millis();
+            uint32_t waitMs = (ti == 0 || g_txQdbm == origTx) ? 10000u : 8000u;
+            while (millis() - t0 < waitMs) {
+                if (WiFi.status() == WL_CONNECTED) {
+                    g_wifiOnline = true;
+                    break;
+                }
+                delay(200);
             }
-            delay(200);
+            if (!g_wifiOnline) {
+                WiFi.disconnect(false, false);
+                delay(150);
+            }
+        }
+        if (g_wifiOnline && g_txQdbm != origTx) {
+            savePeerConfig(); // Persist auto-reduced working TX power
         }
     }
 
