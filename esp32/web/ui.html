@@ -3122,6 +3122,10 @@ function exportDialinLog() {
   a.click();
 }
 
+var gwRelayOnline = false;
+var gwLastSeq = -1;
+var gwLastLogTs = 0;
+
 // Init
 (function init() {
   applyTheme(getTheme(), false);
@@ -3151,12 +3155,9 @@ function exportDialinLog() {
   refreshLinkMode();
   loadGwFwList();
   setInterval(refreshLinkMode, 4000);
+  setInterval(pollGwTelemetry, 120);
   requestAnimationFrame(renderLoop);
 })();
-
-let gwRelayOnline = false;
-let gwLastSeq = -1;
-let gwLastLogTs = 0;
 
 function gwBase() {
   const nh = (document.getElementById('nasHost')?.value || '192.168.6.242').trim();
@@ -3245,10 +3246,6 @@ async function pollGwTelemetry() {
     }
   } catch (e) {}
 }
-
-setInterval(refreshLinkMode, 3000);
-setInterval(pollGwTelemetry, 120);
-setTimeout(refreshLinkMode, 300);
 
 async function switchLinkMode(mode) {
   const tip = mode === 'direct_wifi' ? '直连 Wi-Fi (8.5 dBm，90秒连不上自动退回 ESP-NOW)' : 'ESP-NOW 中继 (15 dBm)';
