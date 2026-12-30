@@ -20,6 +20,9 @@ JLinkSettings.ini
 esp32/.pio/
 esp32/.vscode/
 esp32/include/secrets.h
+tools/esp32c6_wifi_probe/.pio/
+tools/esp32c6_wifi_probe/.vscode/
+tools/esp32c6_wifi_probe/include/config.h
 
 # Python
 __pycache__/

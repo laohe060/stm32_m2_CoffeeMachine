@@ -1,0 +1,82 @@
+name: Build ESP32-C6 Wi-Fi Probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      mdns_hostname:
+        description: 'mDNS 主机名（访问 http://<name>.local）'
+        required: false
+        default: 'wifi-probe'
+        type: string
+
+jobs:
+  build-esp32c6-wifi-probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-pio-c6-${{ hashFiles('tools/esp32c6_wifi_probe/platformio.ini', 'tools/esp32c6_wifi_probe/partitions.csv') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-c6-
+
+      - name: Install PlatformIO CLI
+        run: python -m pip install --upgrade pip platformio
+
+      - name: Generate include/config.h from GitHub Secrets
+        env:
+          WIFI_SSID: ${{ secrets.WIFI_SSID }}
+          WIFI_PASSWORD: ${{ secrets.WIFI_PASSWORD }}
+          MDNS_HOSTNAME: ${{ github.event.inputs.mdns_hostname || 'wifi-probe' }}
+        run: |
+          python3 - <<'EOF'
+          import os, sys, json
+
+          ssid = os.environ.get("WIFI_SSID", "")
+          password = os.environ.get("WIFI_PASSWORD", "")
+          mdns = os.environ.get("MDNS_HOSTNAME", "wifi-probe").strip() or "wifi-probe"
+
+          if not ssid:
+              print("ERROR: GitHub Secret 'WIFI_SSID' is not set. Please add WIFI_SSID and WIFI_PASSWORD under Settings -> Secrets and variables -> Actions.", file=sys.stderr)
+              sys.exit(1)
+
+          out_path = "tools/esp32c6_wifi_probe/include/config.h"
+          with open(out_path, "w", encoding="utf-8") as f:
+              f.write("#pragma once\n")
+              f.write(f"#define WIFI_SSID     {json.dumps(ssid)}\n")
+              f.write(f"#define WIFI_PASSWORD {json.dumps(password)}\n")
+              f.write(f"#define MDNS_HOSTNAME {json.dumps(mdns)}\n")
+              f.write("#define SAMPLE_INTERVAL_MS 2000\n")
+              f.write("#define HISTORY_CAPACITY   300\n")
+
+          print(f"Generated {out_path} (SSID length={len(ssid)}, mDNS={mdns})")
+          EOF
+
+      - name: Build ESP32-C6 Wi-Fi Probe firmware
+        run: pio run -d tools/esp32c6_wifi_probe
+
+      - name: Package firmware artifacts
+        run: |
+          mkdir -p dist-c6
+          BUILD_DIR="tools/esp32c6_wifi_probe/.pio/build/esp32-c6-wifi-probe"
+          cp "${BUILD_DIR}/esp32c6_wifi_probe.bin" dist-c6/
+          cp "${BUILD_DIR}/esp32c6_wifi_probe_merged.bin" dist-c6/
+          (cd dist-c6 && sha256sum *.bin > SHA256SUMS.txt)
+          cat dist-c6/SHA256SUMS.txt
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32c6-wifi-probe-firmware
+          path: |
+            dist-c6/*.bin
+            dist-c6/SHA256SUMS.txt
