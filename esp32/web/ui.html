@@ -807,18 +807,26 @@
               <div class="field">
                 <label for="txpwr">Wi-Fi 发射功率</label>
                 <select id="txpwr">
-                  <option value="8.5">8.5 dBm (推荐)</option>
+                  <option value="8.5">8.5 dBm (C3推荐)</option>
                   <option value="11">11 dBm</option>
                   <option value="13">13 dBm</option>
-                  <option value="15">15 dBm</option>
+                  <option value="15">15 dBm (C6推荐)</option>
                   <option value="17">17 dBm</option>
                   <option value="19.5">19.5 dBm</option>
+                </select>
+              </div>
+              <div class="field" id="antField">
+                <label for="antMode">天线选择 (XIAO C6)</label>
+                <select id="antMode">
+                  <option value="ceramic">板载陶瓷天线 (ceramic)</option>
+                  <option value="external">外置 U.FL 天线 (external)</option>
                 </select>
               </div>
             </div>
             <div class="row">
               <button class="sm primary" onclick="saveHostsAndReconnect()">应用 IP 重连</button>
               <button class="sm" onclick="applyTxPwr()">切换功率</button>
+              <button class="sm" id="btnAntMode" onclick="applyAntMode()">切换天线</button>
               <button class="sm" onclick="refreshStatus(true)">刷新状态</button>
             </div>
           </div>
@@ -1999,14 +2007,24 @@ function onSimModeChange(mode) {
 
 function refreshStatus(manual) {
   fetch(espBase() + '/api/status').then(r => r.json()).then(s => {
-    document.getElementById('rfBadge').textContent = `${s.rssi} / ${s.txpwr}dBm`;
+    const antTag = (s.board === 'xiao-esp32c6' && s.ant) ? ` · ${s.ant === 'external' ? 'U.FL' : '陶瓷'}` : '';
+    document.getElementById('rfBadge').textContent = `${s.rssi} / ${s.txpwr}dBm${antTag}`;
     document.getElementById('txpwr').value = s.txpwr;
     syncCustomSelectLabel(document.getElementById('txpwr'));
+    const isC6 = s.board === 'xiao-esp32c6';
+    const antField = document.getElementById('antField');
+    const btnAnt = document.getElementById('btnAntMode');
+    if (antField) antField.style.display = isC6 ? '' : 'none';
+    if (btnAnt) btnAnt.style.display = isC6 ? '' : 'none';
+    if (isC6 && s.ant) {
+      document.getElementById('antMode').value = s.ant;
+      syncCustomSelectLabel(document.getElementById('antMode'));
+    }
     document.getElementById('nasUp').value = s.nas_up || '';
     document.getElementById('nasVer').value = s.nas_ver || '';
     document.getElementById('profSyncBadge').textContent = s.synced ? '已同步 STM32' : '待同步';
     document.getElementById('profSyncBadge').className = 'badge ' + (s.synced ? 'ok' : 'warn');
-    if (manual) log(`ESP32 v${s.fw} IP=${s.ip} RSSI=${s.rssi}dBm FS=${s.fs_used}/${s.fs_total}`);
+    if (manual) log(`ESP32 (${s.board || 'c3'}) v${s.fw} IP=${s.ip} RSSI=${s.rssi}dBm ANT=${s.ant || '-'} FS=${s.fs_used}/${s.fs_total}`);
   }).catch(e => { if (manual) log('读取状态失败: ' + e); });
 }
 
@@ -2021,13 +2039,21 @@ function applyTxPwr() {
     .then(r => r.text()).then(t => log(t)).catch(e => log('错误: ' + e));
 }
 
+function applyAntMode() {
+  const val = document.getElementById('antMode').value;
+  fetch(`${espBase()}/api/ant?val=${encodeURIComponent(val)}`)
+    .then(r => r.text()).then(t => { log(t); setTimeout(() => refreshStatus(false), 600); })
+    .catch(e => log('天线切换错误: ' + e));
+}
+
 function saveEspConfig() {
   const p = new URLSearchParams({
     ssid: document.getElementById('ssid').value,
     pass: document.getElementById('pass').value,
     nas_up: document.getElementById('nasUp').value,
     nas_ver: document.getElementById('nasVer').value,
-    txpwr: document.getElementById('txpwr').value
+    txpwr: document.getElementById('txpwr').value,
+    ant: document.getElementById('antMode').value
   });
   fetch(espBase() + '/api/config', {method:'POST', body:p})
     .then(r => r.text()).then(t => log(t)).catch(e => log('保存失败: ' + e));

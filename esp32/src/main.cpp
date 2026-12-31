@@ -26,8 +26,14 @@ String cfgSsid;
 String cfgPass;
 String cfgNasUp;
 String cfgNasVer;
-String cfgTxPwr = "8.5";
+String cfgTxPwr = DEFAULT_TX_POWER_STR;
+#ifdef BOARD_XIAO_ESP32C6
+String cfgAntMode = "ceramic";
+wifi_power_t g_txPowerEnum = WIFI_POWER_15dBm;
+#else
+String cfgAntMode = "pcb";
 wifi_power_t g_txPowerEnum = WIFI_POWER_8_5dBm;
+#endif
 
 TelemetryFrame g_tf;
 bool g_simEnabled = false;
@@ -890,6 +896,31 @@ wifi_power_t parseTxPower(const String& s, String& normalized) {
     return WIFI_POWER_8_5dBm;
 }
 
+String normalizeAntMode(const String& s) {
+    String v = s;
+    v.trim();
+    v.toLowerCase();
+#ifdef BOARD_XIAO_ESP32C6
+    return (v == "external" || v == "ext" || v == "ufl") ? "external" : "ceramic";
+#else
+    (void)v;
+    return "pcb";
+#endif
+}
+
+void applyRfAntennaSwitch() {
+#ifdef BOARD_XIAO_ESP32C6
+    pinMode(PIN_RF_SW_EN, OUTPUT);
+    digitalWrite(PIN_RF_SW_EN, LOW);  // Enable RF switch power
+    delay(100);
+    pinMode(PIN_RF_SW_ANT, OUTPUT);
+    digitalWrite(PIN_RF_SW_ANT, (cfgAntMode == "external") ? HIGH : LOW);
+    Serial.printf("[RF] Antenna switch enabled: %s (GPIO%d=LOW, GPIO%d=%s)\n",
+                  cfgAntMode.c_str(), PIN_RF_SW_EN, PIN_RF_SW_ANT,
+                  (cfgAntMode == "external") ? "HIGH" : "LOW");
+#endif
+}
+
 void applyWifiRfSettings() {
     WiFi.setSleep(false);
     esp_wifi_set_ps(WIFI_PS_NONE);
@@ -898,14 +929,16 @@ void applyWifiRfSettings() {
 
 void setupWiFi() {
     prefs.begin("espresso", true);
-    cfgSsid   = prefs.getString("ssid", "");
-    cfgPass   = prefs.getString("pass", "");
-    cfgNasUp  = prefs.getString("nas_up", "");
-    cfgNasVer = prefs.getString("nas_ver", "");
-    cfgTxPwr  = prefs.getString("txpwr", "8.5");
+    cfgSsid    = prefs.getString("ssid", "");
+    cfgPass    = prefs.getString("pass", "");
+    cfgNasUp   = prefs.getString("nas_up", "");
+    cfgNasVer  = prefs.getString("nas_ver", "");
+    cfgTxPwr   = prefs.getString("txpwr", DEFAULT_TX_POWER_STR);
+    cfgAntMode = normalizeAntMode(prefs.getString("ant_mode", "ceramic"));
     prefs.end();
 
     g_txPowerEnum = parseTxPower(cfgTxPwr, cfgTxPwr);
+    applyRfAntennaSwitch();
 
     if (cfgSsid.length() > 0) {
         WiFi.mode(WIFI_STA);
@@ -951,6 +984,8 @@ void setupWebAndOta() {
     server.on("/api/status", HTTP_GET, []() {
         JsonDocument doc;
         doc["fw"]       = FW_VERSION;
+        doc["board"]    = BOARD_TAG;
+        doc["ant"]      = cfgAntMode;
         doc["ip"]       = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
         doc["rssi"]     = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
         doc["txpwr"]    = cfgTxPwr;
@@ -965,6 +1000,22 @@ void setupWebAndOta() {
         serializeJson(doc, out);
         sendCorsHeaders();
         server.send(200, "application/json", out);
+    });
+
+    server.on("/api/ant", HTTP_ANY, []() {
+        if (server.hasArg("val")) {
+            cfgAntMode = normalizeAntMode(server.arg("val"));
+#ifdef BOARD_XIAO_ESP32C6
+            prefs.begin("espresso", false);
+            prefs.putString("ant_mode", cfgAntMode);
+            prefs.end();
+            applyRfAntennaSwitch();
+#endif
+        }
+        String msg = "RF antenna set to " + cfgAntMode;
+        broadcastInfo(msg);
+        sendCorsHeaders();
+        server.send(200, "text/plain", msg);
     });
 
     server.on("/api/txpwr", HTTP_ANY, []() {
@@ -1092,6 +1143,10 @@ void setupWebAndOta() {
         if (server.hasArg("txpwr")) {
             g_txPowerEnum = parseTxPower(server.arg("txpwr"), cfgTxPwr);
             prefs.putString("txpwr", cfgTxPwr);
+        }
+        if (server.hasArg("ant")) {
+            cfgAntMode = normalizeAntMode(server.arg("ant"));
+            prefs.putString("ant_mode", cfgAntMode);
         }
         prefs.end();
         sendCorsHeaders();
@@ -1289,9 +1344,12 @@ void printCliHelp() {
     Serial.println("  wifi <ssid> <pw>  - Save Wi-Fi credentials to NVS and reboot");
     Serial.println("  nas <up> [ver]    - Save NAS upload URL and optional version JSON URL");
     Serial.println("  txpwr <dBm>       - Set WiFi TX power (8.5|11|13|15|17|19.5)");
+#ifdef BOARD_XIAO_ESP32C6
+    Serial.println("  ant <mode>        - Set RF antenna (ceramic|external)");
+#endif
     Serial.println("  sim on|off        - Toggle built-in 25 Hz telemetry simulator");
     Serial.println("  shots             - List LittleFS recorded/pending shot files");
-    Serial.println("  reboot            - Restart ESP32-C3");
+    Serial.println("  reboot            - Restart ESP32");
 }
 
 void processCliLine(String line) {
@@ -1301,8 +1359,10 @@ void processCliLine(String line) {
     if (line == "help") {
         printCliHelp();
     } else if (line == "status") {
-        Serial.printf("FW: %s | WiFi: %s | RSSI: %d dBm | TX: %s dBm | IP: %s | AP: %s | Sim: %s\n",
+        Serial.printf("Board: %s | FW: %s | ANT: %s | WiFi: %s | RSSI: %d dBm | TX: %s dBm | IP: %s | AP: %s | Sim: %s\n",
+                      BOARD_TAG,
                       FW_VERSION,
+                      cfgAntMode.c_str(),
                       WiFi.status() == WL_CONNECTED ? "CONNECTED" : "DISCONNECTED",
                       WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
                       cfgTxPwr.c_str(),
@@ -1315,9 +1375,14 @@ void processCliLine(String line) {
                       g_tf.volt, g_tf.isBrewing, g_tf.step, g_tf.trip);
         Serial.printf("NAS up: %s | ver: %s\n", cfgNasUp.c_str(), cfgNasVer.c_str());
     } else if (line == "pins") {
-        Serial.printf("BOOT0=GPIO%d, NRST=GPIO%d (idle INPUT), UART1_TX=GPIO%d, UART1_RX=GPIO%d\n",
-                      PIN_STM32_BOOT0, PIN_STM32_NRST, PIN_UART1_TX, PIN_UART1_RX);
+        Serial.printf("Board=%s | BOOT0=GPIO%d, NRST=GPIO%d (idle INPUT), UART1_TX=GPIO%d, UART1_RX=GPIO%d\n",
+                      BOARD_TAG, PIN_STM32_BOOT0, PIN_STM32_NRST, PIN_UART1_TX, PIN_UART1_RX);
+#ifdef BOARD_XIAO_ESP32C6
+        Serial.printf("RF Switch: EN=GPIO%d (LOW), ANT=GPIO%d (%s)\n",
+                      PIN_RF_SW_EN, PIN_RF_SW_ANT, cfgAntMode.c_str());
+#else
         Serial.println("Forbidden GPIOs untouched: 0, 1, 2, 8, 9, 20, 21");
+#endif
     } else if (line.startsWith("wifi ")) {
         int sp1 = line.indexOf(' ');
         int sp2 = line.indexOf(' ', sp1 + 1);
@@ -1356,6 +1421,17 @@ void processCliLine(String line) {
         prefs.end();
         applyWifiRfSettings();
         Serial.printf("WiFi TX power set to %s dBm (saved to NVS)\n", cfgTxPwr.c_str());
+    } else if (line.startsWith("ant ")) {
+        cfgAntMode = normalizeAntMode(line.substring(4));
+#ifdef BOARD_XIAO_ESP32C6
+        prefs.begin("espresso", false);
+        prefs.putString("ant_mode", cfgAntMode);
+        prefs.end();
+        applyRfAntennaSwitch();
+        Serial.printf("RF antenna set to %s (saved to NVS)\n", cfgAntMode.c_str());
+#else
+        Serial.println("Antenna switch is only supported on XIAO ESP32C6");
+#endif
     } else if (line == "sim on") {
         g_simEnabled = true;
         g_simStartMs = millis();
@@ -1389,7 +1465,9 @@ void processCliLine(String line) {
 
 void setup() {
     // 1. Disable Bluetooth immediately to reduce current spikes & RAM usage
+#ifdef CONFIG_BT_ENABLED
     btStop();
+#endif
 
     // 2. Initialize ONLY the 4 permitted GPIOs; keep NRST high-Z (INPUT)
     pinMode(PIN_STM32_BOOT0, OUTPUT);
@@ -1399,7 +1477,7 @@ void setup() {
     // 3. USB-CDC Serial for CLI & debug (NEVER log to Serial1!)
     Serial.begin(115200);
     delay(300);
-    Serial.printf("\n[BOOT] Espresso-C3 v%s starting...\n", FW_VERSION);
+    Serial.printf("\n[BOOT] Espresso (%s) v%s starting...\n", BOARD_TAG, FW_VERSION);
 
     // 4. UART1 to STM32 (115200 8N1)
     Serial1.begin(115200, SERIAL_8N1, PIN_UART1_RX, PIN_UART1_TX);
