@@ -63,16 +63,21 @@ jobs:
       - name: Cache PlatformIO
         uses: actions/cache@v4
         with:
-          path: ~/.platformio
-          key: ${{ runner.os }}-pio-${{ hashFiles('esp32/platformio.ini', 'esp32/partitions.csv') }}
+          path: |
+            ~/.platformio
+            ~/.platformio-c6
+          key: ${{ runner.os }}-pio-v2-${{ hashFiles('esp32/platformio.ini', 'esp32/partitions.csv') }}
           restore-keys: |
-            ${{ runner.os }}-pio-
+            ${{ runner.os }}-pio-v2-
 
       - name: Install PlatformIO CLI
         run: python -m pip install --upgrade pip platformio
 
-      - name: Build ESP32-C3 & XIAO ESP32-C6 firmware
-        run: pio run -d esp32
+      - name: Build ESP32-C3 firmware
+        run: pio run -d esp32 -e esp32-c3-supermini
+
+      - name: Build XIAO ESP32-C6 firmware (isolated PlatformIO core dir)
+        run: PLATFORMIO_CORE_DIR="$HOME/.platformio-c6" pio run -d esp32 -e xiao-esp32c6
 
       - name: Package ESP32 artifacts
         run: |
